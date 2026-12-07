@@ -23,7 +23,21 @@ The supported layout is the supplied school-format workbook. Each section sheet 
 
 1. On **Home**, drop or browse for one school-format `.xlsx` export for a single session and section. The processing panel displays actual results after the workbook has been saved.
 2. Open **Database**, then expand the semester and course. Expand **Master File** to browse attendance by section, or expand **Session Records** to choose a session and view its section uploads. **Download Master File** returns the current Excel workbook. The other download controls return attendance CSVs and the original Excel files.
-3. Ready-to-Send Emails appears after a valid upload and lists outstanding drafts from committed imports. Drafts use the contact addresses in the master roster. Preview and review the draft, then use **Open in Mail App** or copy the text to send manually. **Mark as Sent** and **Undo** save status in the current browser. Already-sent records keep their original details after an upload is replaced. Use the same browser profile and local URL to see that history. At semester end, expand **Completed Emails**, select a semester, and choose **Clear Completed History**. Confirming removes its completed email details from this browser. The app keeps the sent flags to prevent duplicate reminders.
+3. On **Home**, upload attendance or select **Load Saved Email Tasks**. **Ready-to-Send Emails** shows policy-grounded drafts with addresses from the master roster. Open **View Email** to read the draft and use **AI-Assisted Response**, then use **Open in Mail App** or copy the text to send manually. **Needs Review** shows cases without a supported draft or recipient. If policy data is unavailable, restore the policy, rebuild its index as described in `POLICY_RAG.md`, and use **Refresh Email Tasks**. **Mark as Sent** and **Undo** save status in the current browser. Already-sent records keep their original details after an upload is replaced. Use the same browser profile and local URL to see that history. At semester end, expand **Student Email History**, select a semester, and choose **Clear Semester History**. Confirming removes its completed email details from this browser. The app keeps the sent flags to prevent duplicate reminders.
+
+## Student email conversations
+
+On **Home**, expand **Student Email History** and search by name or student ID. Pick **Open Conversation**. **AI-Assisted Response** is also available directly in the initial email preview.
+
+Paste the latest student reply and choose **Generate Reply**. The assistant uses the official policy and the recorded thread for this student, course, and semester. If the policy does not resolve the case, it shows what to verify and how to structure a staff-written response.
+
+Review and edit an eligible draft, then copy it or open it in the mail app. Send it yourself, then choose **Mark Reply as Sent** to add it to the conversation. Use **Record an Email You Sent** for any prior messages you sent outside the app. The initial attendance notice is added when you mark it sent in the queue. The app has no mailbox connection.
+
+**Total Emails** adds **To Send** (ready drafts) and **Sent** (recorded notices and replies retained in this browser). The history heading counts students. If a draft was marked as sent by mistake, select **Review Sent Status** and restore the affected draft. This also works after its visible history has been cleared. Thread history stays in the current browser. **Clear Semester History** removes the correspondence for the selected semester while keeping the sent flags that prevent duplicate reminders. The optional LLM configuration in `.env.example` sends only derived topic labels and anonymous case signals. It does not receive the pasted email text, student identity, or full thread.
+
+### HKUST GenAI API
+
+Subscribe to **HKUST GenAI** in the [HKUST API Developer Portal](https://hkust.developer.azure-api.net/). Export the settings in `.env.example` in the terminal that starts Flask. The app sends the key in the `api-key` header for HKUST's standard endpoint. The current model list is in the [HKUST ITSO documentation](https://itso.hkust.edu.hk/services/general-it-services/generative-ai-tools/hkust-genai-api-service/supported-models). A draft shows **LLM assisted** when the service successfully prioritizes an action.
 
 ## Excel inputs and storage
 
@@ -35,6 +49,6 @@ The update module adapts the team's `attendance_fill.py`. It keeps section selec
 
 The existing import-log worksheet and its columns are preserved. Uploading another file for the same course, session, and section requires confirmation. The old original is kept on disk, and the active import row and attendance marks are replaced after confirmation. Marks from the old file that are absent from the replacement are cleared for that session. The same filename in a different session is a separate upload. Identical files are recognized by hash, and an Event ID already registered for another session or section is rejected. A replacement does not requeue an already-sent email for the same Student ID and session. Workbook updates are written atomically and existing formulas are preserved.
 
-The school workbook layout supports sections L1–L3 and seven template sessions. Cross-section attendance, legacy `.xls` exports, policy retrieval, and live email generation or delivery are outside this phase.
+The school workbook layout supports sections L1–L3 and seven template sessions. Cross-section attendance, legacy `.xls` exports, and automatic email delivery are outside this phase.
 
 On first access, Flask moves a legacy `data/master.xlsx` to the course directory and migrates originals matched by hash to the import register. Unregistered originals stay in their legacy folder for recovery. If two different active masters are found, Flask stops migration and reports a conflict so neither workbook is lost. Session CSV exports are saved beside the section folders.

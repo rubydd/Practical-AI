@@ -7,3 +7,20 @@ nav a{font:inherit;font-weight:600;color:var(--blue);border:1px solid var(--line
 /* Keep student identifiers, addresses, and status readable at the page text size. */
 .task small,.task .tag,.task .actions button,.table th{font-size:1rem}
 
+
+.assistant-log+form textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:6px;padding:8px}
+.assistant-log+form textarea{width:100%;display:block;margin-top:6px;resize:vertical}
+.assistant-log{display:grid;gap:12px;margin-top:10px}
+.assistant-message{padding:12px;border-radius:7px;background:#f5f7fa;min-width:0}
+.assistant-message.user{background:#edf2f9;margin-left:clamp(0px,7vw,60px)}
+.assistant-message.user p,.assistant-message pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.assistant-message h3,.assistant-message h4{margin:10px 0 3px}
+.assistant-message ul{margin:5px 0;padding-left:21px}
+.assistant-message details{margin-top:10px}
+@media(max-width:560px){header .bar{flex-wrap:wrap;gap:6px;padding-block:8px}header nav{flex-wrap:wrap}}
+
+.mail-thread label{display:block;margin-top:8px}
+.mail-thread input,.mail-thread textarea,#historySearch{display:block;width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;font:inherit;color:inherit;background:#fff}
+.mail-thread textarea{resize:vertical}
+.mail-thread h3,.mail-thread h4{margin:0 0 8px}
+#historySearch{max-width:360px}

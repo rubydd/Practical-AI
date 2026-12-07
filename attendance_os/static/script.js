@@ -4,7 +4,14 @@ const storageKey='hkust-attendance-os-email-status-v1';
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const dateLabel=day=>new Intl.DateTimeFormat('en-US',{dateStyle:'long',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
 const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const emailType=count=>['','First Reminder','Second Reminder','Third Absence Warning','Fourth Absence Warning'][count]||'Further Warning';
+const notificationLabels={absence_reminder_1:'First Reminder',absence_reminder_2:'Second Reminder',formal_warning:'Formal Warning'};
+const validRecipient=email=>/^[a-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email);
+const hasDraft=task=>task.policy?.action==='generate_email'&&task.policy.subject&&task.policy.body;
+const sendable=task=>hasDraft(task)&&validRecipient(task.email);
+const flaggedByPolicy=task=>{
+ const limit=task.policy?.policy_interpretation?.withdrawal_threshold?.more_than_absences;
+ return Number.isInteger(limit)&&task.total>limit;
+};
 let tasks=[], sent={}, storageAvailable=true;
 try{const saved=localStorage.getItem(storageKey);if(saved)sent=JSON.parse(saved)}
 catch{storageAvailable=false}
@@ -53,12 +60,13 @@ function renderHistoryActions(done){
 function clearCompletedHistory(){
  const semester=$('completedSemester').value;
  const entries=completed().filter(record=>historySemester(record)===semester);
- if(!entries.length)return;
- if(!window.confirm('Clear '+entries.length+' completed email record(s) for '+semester+'? These reminders will stay marked as sent.'))return;
+ if(!semester)return;
+ if(!window.confirm('Clear student email history for '+semester+' in this browser? Reminders will stay marked as sent.'))return;
  for(const record of entries)sent[record.id]={sent:record.sent,cleared:true};
+ const threadSaved=clearThreadSemester(semester);
  persistSent();
  renderHome();
- if(storageAvailable)feedback('Completed email history cleared for '+semester+'.');
+ if(storageAvailable&&threadSaved)feedback('Student email history cleared for '+semester+'.');
 }
 function showTasks(records){
  preserveSentHistory(records);
@@ -66,43 +74,112 @@ function showTasks(records){
  renderHome();
 }
 function pending(){
- return tasks.filter(t=>!t.sent).sort((a,b)=>Number(b.total>=4)-Number(a.total>=4)||a.date.localeCompare(b.date));
+ return tasks.filter(t=>!t.sent&&sendable(t)).sort((a,b)=>Number(flaggedByPolicy(b))-Number(flaggedByPolicy(a))||a.date.localeCompare(b.date));
 }
 function warnings(){
  const flagged=new Map();
  for(const task of tasks){
    const key=JSON.stringify([task.semester,task.course,task.studentId]);
    const prior=flagged.get(key);
-   if(task.total>=4&&(!prior||prior.date<task.date||(prior.date===task.date&&prior.session<task.session))){
+   if(flaggedByPolicy(task)&&(!prior||prior.date<task.date||(prior.date===task.date&&prior.session<task.session))){
      flagged.set(key,task);
    }
  }
  return [...flagged.values()].sort((a,b)=>b.total-a.total);
 }
-const validRecipient=email=>/^[a-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email);
-function taskEmail(t){
- const greeting=t.name?'Dear '+t.name+',':'Dear Student,';
- return {to:t.email,subject:t.course+' · '+emailType(t.count)+' · Session '+t.session,
- body:greeting+'\n\nOur attendance records show an absence for '+t.course+' Session '+t.session+' ('+t.section+') on '+dateLabel(t.date)+'. Your recorded absence count through this session is '+t.count+'.\n\nPlease contact the Program Office if you believe this record needs correction.\n\nBest regards,\nMSBA Program Office'};
-}
 function taskCard(t){
- const flagged=t.total>=4, contact=validRecipient(t.email);
+ const flagged=flaggedByPolicy(t), contact=validRecipient(t.email);
+ const review=!t.sent&&!sendable(t);
  const button=(label,action)=>'<button data-action="'+action+'" data-id="'+escape(t.id)+'">'+label+'</button>';
- const actions=button('View Email','view')+(t.sent?(t.archived?'':button('Undo','undo')):
-   (contact?button('Copy Recipient','to'):'')+button('Copy Subject','subject')+button('Copy Email Body','body')+
-   (contact?button('Mark as Sent','sent'):''));
- return '<article class="card task'+(flagged?' flag':'')+'"><div class="row"><h3>'+escape(t.name||'Student')+' <small>· '+escape(t.studentId)+'</small></h3><span class="tag '+(t.sent?'success':flagged?'warning':'')+'">'+(t.sent?(t.archived?'Completed · Previous upload':'Completed'):'Not Sent')+'</span></div><small>'+ (contact?escape(t.email):'Verify recipient email in the master roster')+'</small><div class="facts"><span>'+escape(t.course)+(t.semester?' · '+escape(t.semester):'')+' · '+escape(t.section)+' · Session '+t.session+'</span><span>'+dateLabel(t.date)+'</span><strong class="'+(flagged?'warning':'')+'">'+t.count+' cumulative absence'+(t.count===1?'':'s')+'</strong><span>'+emailType(t.count)+'</span></div><div class="actions">'+actions+'</div></article>';
+ let actions=button(hasDraft(t)?'View Email':review?'View Policy':'View Record','view');
+ if(t.sent&&!t.archived)actions+=button('Undo','undo');
+ if(!t.sent&&sendable(t)){
+   actions+=button('Copy Recipient','to')+button('Copy Subject','subject')+button('Copy Email Body','body')+button('Mark as Sent','sent');
+ }
+ const badge=t.sent?(t.archived?'Completed · Previous upload':'Completed'):review?'Needs Review':'Not Sent';
+ const reason=review?'<p class="muted">'+escape(t.policy?.review_reason||(contact?'Policy draft unavailable.':'Verify recipient email in the master roster.'))+'</p>':'';
+ const label=notificationLabels[t.policy?.notification_type]||'';
+ return '<article class="card task'+(flagged?' flag':'')+'"><div class="row"><h3>'+escape(t.name||'Student')+' <small>· '+escape(t.studentId)+'</small></h3><span class="tag '+(t.sent?'success':(flagged||review)?'warning':'')+'">'+badge+'</span></div><small>'+ (contact?escape(t.email):'Verify recipient email in the master roster')+'</small><div class="facts"><span>'+escape(t.course)+(t.semester?' · '+escape(t.semester):'')+' · '+escape(t.section)+' · Session '+t.session+'</span><span>'+dateLabel(t.date)+'</span><strong class="'+(flagged?'warning':'')+'">'+t.count+' cumulative absence'+(t.count===1?'':'s')+'</strong>'+ (label?'<span>'+escape(label)+'</span>':'')+'</div>'+reason+'<div class="actions">'+actions+'</div></article>';
 }
-function renderHome(){
- const queue=pending(), done=completed(), completedToday=Object.values(sent).filter(t=>t?.sent===today()).length, warned=warnings().length;
- $('metrics').innerHTML=[['Total to Send',queue.length+completedToday],['Not Sent',queue.length],['Completed',completedToday],['Warning',warned]].map(([label,n])=>{
+function renderEmailMetrics(queueCount=pending().length){
+ const sentCount=recordedSentCount(), warned=warnings().length;
+ $('metrics').innerHTML=[['Total Emails',queueCount+sentCount],['To Send',queueCount],['Sent',sentCount],['Warning',warned]].map(([label,n])=>{
    const content='<span>'+label+'</span><strong>'+n+'</strong>';
    return label==='Warning'?'<button id="warningMetric" class="card metric'+(n?' alert':'')+'">'+content+'</button>':'<div class="card metric">'+content+'</div>';
  }).join('');
- $('ready').innerHTML=queue.length?queue.map(taskCard).join(''):'<p class="card empty">All email tasks completed.</p>';
- $('completedLabel').textContent='Completed Emails ('+done.length+')';
- renderHistoryActions(done);
- $('completedList').innerHTML=done.length?'<div class="list">'+done.map(taskCard).join('')+'</div>':'<p class="muted">No completed emails yet.</p>';
+}
+function restorableDrafts(){
+ return tasks.filter(task=>task.sent&&sendable(task));
+}
+function restoreDrafts(drafts){
+ for(const task of drafts){
+   task.sent=null;
+   delete sent[task.id];
+ }
+ persistSent();
+ renderHome();
+ if(storageAvailable)feedback(drafts.length+' draft'+(drafts.length===1?'':'s')+' restored to the queue.');
+}
+function restoreClearedDrafts(){
+ const drafts=restorableDrafts().filter(task=>sent[task.id]?.cleared);
+ if(drafts.length&&window.confirm('Restore '+drafts.length+' drafts marked as sent by mistake? This does not send any emails.')){
+   restoreDrafts(drafts);
+ }
+}
+function reviewSentStatus(){
+ const drafts=restorableDrafts();
+ if(!drafts.length)return;
+ const rows=drafts.map((task,index)=>
+   '<label class="row"><span><input type="checkbox" name="draft" value="'+index+'"> '+
+   escape(task.name||'Student')+' · '+escape(task.studentId)+'</span><small>'+
+   escape(task.course)+' · '+escape(task.section)+' · Session '+task.session+'</small></label>'
+ ).join('');
+ openDialog('Review Sent Status','<p>The app tracks manual sent marks. Select only messages you have not sent.</p>'+
+   '<form id="restoreSentForm"><div class="list">'+rows+'</div>'+
+   '<div class="actions"><button type="button" id="selectAllSentDrafts">Select All</button>'+
+   '<button type="submit" class="primary">Restore Selected to Queue</button></div>'+
+   '<p id="restoreSentStatus" role="status"></p></form>');
+ const form=$('restoreSentForm');
+ $('selectAllSentDrafts').onclick=()=>{
+   for(const checkbox of form.querySelectorAll('input[type="checkbox"]'))checkbox.checked=true;
+ };
+ form.onsubmit=event=>{
+   event.preventDefault();
+   const selected=[...form.querySelectorAll('input:checked')];
+   if(!selected.length){
+     $('restoreSentStatus').textContent='Select at least one draft.';
+     return;
+   }
+   restoreDrafts(selected.map(checkbox=>drafts[Number(checkbox.value)]));
+   $('preview').close();
+ };
+}
+function emptyQueueMessage(reviewCount){
+ const processed=tasks.filter(task=>task.sent).length;
+ const cleared=tasks.filter(task=>sent[task.id]?.cleared).length;
+ const reasons=[];
+ if(processed){
+   reasons.push(processed+' attendance notice'+(processed===1?'s is':'s are')+' already marked as sent.');
+ }
+ if(cleared){
+   reasons.push('Clearing the email history keeps the sent status, so those notices do not return to the queue.');
+ }
+ if(reviewCount){
+   reasons.push(reviewCount+' case'+(reviewCount===1?' needs':'s need')+' staff review before sending.');
+ }
+ return reasons.join(' ')||'No attendance notices are ready to send.';
+}
+function renderHome(){
+ const queue=pending();
+ renderEmailMetrics(queue.length);
+ $('reviewSentStatus').hidden=!restorableDrafts().length;
+ const review=tasks.filter(t=>!t.sent&&!sendable(t)&&t.policy?.action!=='no_email_required');
+ const cleared=restorableDrafts().filter(task=>sent[task.id]?.cleared).length;
+ const restore=cleared?'<div class="actions"><button type="button" class="primary" id="restoreClearedDrafts">Restore '+cleared+' Draft'+(cleared===1?'':'s')+' to Queue</button></div>':'';
+ $('ready').innerHTML=queue.length?queue.map(taskCard).join(''):'<div class="card empty"><p>'+escape(emptyQueueMessage(review.length))+'</p>'+restore+'</div>';
+ $('needsReview').hidden=!review.length;
+ $('reviewList').innerHTML=review.map(taskCard).join('');
+ renderEmailHistory();
 }
 function showResult(record, duplicate){
  $('result').hidden=false;
@@ -214,6 +291,19 @@ function setupMasterUpload(){
    pendingMaster=null;addMaster(event.dataTransfer.files[0]);
  });
 }
+async function refreshEmailTasks(){
+ const button=$('refreshEmailTasks');
+ button.disabled=true;$('emailTaskStatus').textContent='Loading saved email tasks…';
+ try{
+   const response=await fetch('/api/email-tasks');
+   if(!response.ok)throw Error('Could not load email tasks. Try again.');
+   showTasks((await response.json()).tasks);
+   $('emailQueue').hidden=false;
+   button.textContent='Refresh Email Tasks';
+   $('emailTaskStatus').textContent='';
+ }catch(error){$('emailTaskStatus').textContent=error.message}
+ finally{button.disabled=false}
+}
 async function upload(file){
  if(busy||!file)return;
  $('result').hidden=true;
@@ -230,9 +320,7 @@ async function upload(file){
      if(!window.confirm(message)){
        preserveSentHistory(payload.previous_tasks);
        $('processing').textContent='Replacement cancelled. The existing file and attendance are unchanged.';
-       $('emailQueue').hidden=false;
-       const history=await fetch('/api/email-tasks');
-       if(history.ok)showTasks((await history.json()).tasks);
+       await refreshEmailTasks();
        return;
      }
      preserveSentHistory(payload.previous_tasks);
@@ -247,12 +335,15 @@ async function upload(file){
    }
    if(payload.replaced)$('result').querySelector('h2').textContent='Attendance Replaced';
    showValidation(payload.result);$('processing').textContent='';
-   $('emailQueue').hidden=false;
-   if(Array.isArray(payload.tasks))showTasks(payload.tasks);
-   else $('ready').textContent='The server is running an older version. Restart Flask from the updated project.';
+   $('refreshEmailTasks').textContent='Refresh Email Tasks';
+   $('emailTaskStatus').textContent=payload.tasks_error||'';
+   if(Array.isArray(payload.tasks)){
+     showTasks(payload.tasks);$('emailQueue').hidden=false;
+   }
  }catch(error){$('processing').textContent=error.message||'Could not reach the local attendance server.'}
  finally{busy=false;$('browse').disabled=false;$('file').value=''}
 }
+$('refreshEmailTasks').onclick=refreshEmailTasks;
 $('browse').onclick=()=>$('file').click();
 $('file').onchange=()=>upload($('file').files[0]);
 for(const type of ['dragover','dragleave','drop'])$('drop').addEventListener(type,event=>{
@@ -266,22 +357,26 @@ document.addEventListener('click',event=>{
  const button=event.target.closest('button');
  if(!button)return;
  if(button.id==='clearCompletedHistory'){clearCompletedHistory();return}
+ if(button.id==='restoreClearedDrafts'){restoreClearedDrafts();return}
+ if(button.id==='reviewSentStatus'){reviewSentStatus();return}
  if(button.id==='warningMetric'){showWarnings();return}
  const action=button.dataset.action;
  const active=tasks.find(t=>t.id===button.dataset.id);
  const task=(action==='view'&&sent[button.dataset.id])||active;
  if(!task)return;
- const email=taskEmail(task);
+ const email={to:task.email,subject:task.policy?.subject,body:task.policy?.body};
  if(action==='view'){
-   const ready=validRecipient(email.to);
-   const mail='mailto:'+encodeURIComponent(email.to).replace('%40','@')+'?subject='+encodeURIComponent(email.subject)+'&body='+encodeURIComponent(email.body);
-   openDialog('Email Preview','<p><strong>To</strong> '+(ready?escape(email.to):'Verify recipient email in the master roster')+'</p><p><strong>Subject</strong> '+escape(email.subject)+'</p><pre>'+escape(email.body)+'</pre>'+(ready&&!task.sent?'<div class="actions"><a class="download" href="'+escape(mail)+'">Open in Mail App</a></div>':''));
+   openEmailPreview(task);
    return;
  }
+ if(action!=='undo'&&!sendable(task))return;
  if(['to','subject','body'].includes(action)){copy(email[action]);return}
  if(action==='sent'||action==='undo'){
    saveStatus(task,action==='sent'?today():null);
+   if(action==='undo'&&$('preview').open)$('preview').close();
    renderHome();if(storageAvailable)feedback(action==='sent'?'Marked as sent.':'Moved back to Ready-to-Send Emails.');
  }
 });
 if(document.querySelector("main").dataset.page==="database"){setupMasterUpload();renderDatabase()}
+
+if(document.querySelector("main").dataset.page==="home")initEmailHistory();

@@ -6,9 +6,12 @@ import re
 from filelock import Timeout
 from flask import Flask, abort, jsonify, render_template, request, send_file
 
+from services.case_assistant import analyze_case, draft_student_reply
+from services.student_context import search_students, student_context
 from services.database import AttendanceStore, ReplacementRequired, atomic_write, semester_folder
 from services.master_registration import SemesterRequired, register_master
 from services.parser import COURSE, SEMESTER, normalize_semester, read_card_reader
+from services.task_manager import with_policy_draft
 
 ROOT = Path(__file__).resolve().parent
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -37,9 +40,9 @@ def create_app(data_dir=None):
             abort(404)
         return store
 
-    def all_stores():
-        default = store_for()
-        default.ensure_master()
+    def all_stores(initialize=True):
+        if initialize:
+            store_for().ensure_master()
         for path in sorted((directory / "semesters").glob("*/*/*_Master.xlsx")):
             semester_dir, course = path.parent.parent.name, path.parent.name
             if not re.fullmatch(r"[A-Z]{2,6}\d{4}[A-Z]?", course):
@@ -52,7 +55,7 @@ def create_app(data_dir=None):
                 yield store_for(semester, course)
 
     def all_tasks():
-        return [task for store in all_stores() for task in store.email_tasks()]
+        return [with_policy_draft(task) for store in all_stores() for task in store.email_tasks()]
 
     def uploaded_workbook():
         file = request.files.get("file")
@@ -73,6 +76,83 @@ def create_app(data_dir=None):
     @app.get("/database")
     def database():
         return render_template("database.html", page="database")
+
+    @app.get("/assistant")
+    def assistant():
+        return render_template("index.html", page="assistant"), {"Cache-Control": "no-store"}
+
+    def assistant_context(payload):
+        course, semester, student_id = (payload.get(field) for field in ("course", "semester", "student_id"))
+        if (not isinstance(course, str) or not re.fullmatch(r"[A-Z]{2,6}\d{4}[A-Z]?", course)
+                or not isinstance(semester, str) or not isinstance(student_id, str)
+                or not student_id.strip() or len(student_id) > 80):
+            raise ValueError("Select a student and course first.")
+        return student_context(store_for(normalize_semester(semester), course), student_id)
+
+    def assistant_response(data, status=200):
+        return jsonify(data), status, {"Cache-Control": "no-store"}
+
+    @app.post("/api/assistant/students")
+    def assistant_students():
+        payload = request.get_json(silent=True)
+        query = payload.get("query") if isinstance(payload, dict) else None
+        if not isinstance(query, str) or not 2 <= len(query.strip()) <= 80:
+            return assistant_response({"error": "Enter at least two characters of a student name or ID."}, 400)
+        return assistant_response({"students": search_students(all_stores(initialize=False), query.strip())})
+
+    @app.post("/api/assistant/context")
+    def assistant_student_context():
+        payload = request.get_json(silent=True)
+        try:
+            context = assistant_context(payload if isinstance(payload, dict) else {})
+        except ValueError as error:
+            return assistant_response({"error": str(error)}, 400)
+        if context is None:
+            return assistant_response({"error": "The selected student is no longer in this master."}, 404)
+        return assistant_response({"context": context})
+
+    def assistant_messages(payload):
+        messages = payload.get("messages") if isinstance(payload, dict) else None
+        if not isinstance(messages, list) or not 1 <= len(messages) <= 10 or any(
+            not isinstance(item, dict) or item.get("kind") not in ("email", "question") or
+            not isinstance(item.get("text"), str) or not 1 <= len(item["text"].strip()) <= 5000
+            for item in messages
+        ):
+            raise ValueError("Enter a message of 1–5,000 characters.")
+        return messages
+
+
+    @app.post("/api/assistant/reply")
+    def assistant_reply():
+        payload = request.get_json(silent=True)
+        try:
+            messages = assistant_messages(payload)
+            history = payload.get("history", [])
+            if not isinstance(history, list) or len(history) > 12 or any(
+                not isinstance(entry, dict) or entry.get("direction") not in ("incoming", "outgoing")
+                or not isinstance(entry.get("text"), str) or not 0 < len(entry["text"]) <= 5000
+                for entry in history
+            ):
+                raise ValueError("The email history is invalid.")
+            student = payload.get("student")
+            if student is not None and not isinstance(student, dict):
+                raise ValueError("The student context is invalid.")
+            context = assistant_context(student) if student else None
+        except ValueError as error:
+            return assistant_response({"error": str(error)}, 400)
+        return assistant_response({"answer": draft_student_reply(messages, context=context, history=history)})
+
+    @app.post("/api/assistant/chat")
+    def assistant_chat():
+        payload = request.get_json(silent=True)
+        try:
+            messages = assistant_messages(payload)
+            context = assistant_context(payload)
+        except ValueError as error:
+            return assistant_response({"error": str(error)}, 400)
+        if context is None:
+            return assistant_response({"error": "The selected student is no longer in this master."}, 404)
+        return assistant_response({"context": context, "answer": analyze_case(context, messages)})
 
     @app.post("/api/masters")
     def add_master():
@@ -99,7 +179,13 @@ def create_app(data_dir=None):
                            previous_tasks=conflict.previous_tasks), 409
         except ValueError as error:
             return jsonify(error=str(error)), 400
-        return jsonify(result=result, duplicate=duplicate, replaced=replaced, tasks=all_tasks())
+        try:
+            tasks = all_tasks()
+        except (OSError, Timeout, ValueError):
+            app.logger.exception("Attendance saved but email tasks could not be loaded")
+            return jsonify(result=result, duplicate=duplicate, replaced=replaced,
+                           tasks_error="Attendance is saved. Refresh email tasks to try again.")
+        return jsonify(result=result, duplicate=duplicate, replaced=replaced, tasks=tasks)
 
     @app.get("/api/email-tasks")
     def email_tasks():
