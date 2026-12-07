@@ -1,0 +1,53 @@
+# Local attendance data, including the private workbook template.
+# Keep directory markers so a checkout retains the expected layout.
+/data/**
+!/data/**/
+!/data/**/.gitkeep
+*.xls
+*.xlsx
+*.xlsm
+*.xlsb
+*.csv
+*.tsv
+*.sqlite*
+*.db
+
+# Credentials and local configuration.
+.env
+.env.*
+.envrc
+.flaskenv
+.secrets/
+secrets/
+credentials/
+credentials.*
+client_secret*
+*service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.kdbx
+.netrc
+.npmrc
+.pypirc
+
+# Python and temporary files.
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.DS_Store
+Thumbs.db
+*.log
+*.lock
+*.tmp
+*.swp
+*.bak
+*~
+~$*
+*.zip
