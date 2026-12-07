@@ -1,27 +1,24 @@
 """Scope-freeze regression checks. All mutable fixtures are isolated."""
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from services.policy_library import PolicyLibrary
-from services.policy_ingestion import build_index
 from services.reply_pipeline import generate_followup, enrich_with_knowledge
 from services.case_assistant import analyze_case
 from services.parser import SEMESTER
 
-ROOT = Path(__file__).resolve().parents[1]
+from app import create_app
+from tests.policy_fixtures import install_policy_fixtures
 
 class ScopeFreeze(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory(); self.addCleanup(temp.cleanup); self.root = Path(temp.name)
-        self.source = ROOT / 'data/policies/approved/Official_Attendance_Policy.docx'
-        env = patch.dict(os.environ, {'ATTENDANCE_LLM_ENDPOINT':'', 'ATTENDANCE_LLM_API_KEY':'',
-            'ATTENDANCE_VECTOR_INDEX':str(self.root/'index.json'), 'ATTENDANCE_POLICY_PATH':str(self.source),
-            'ATTENDANCE_CONTINUOUS_LEARNING':'0'})
-        env.start(); self.addCleanup(env.stop)
-        build_index(self.source, self.root/'index.json')
-        self.library = PolicyLibrary(self.root, ROOT/'data/policies'); self.library.initialize()
+        install_policy_fixtures(self.root, self.addCleanup)
+        scope = patch.dict("os.environ", {"ATTENDANCE_CONTINUOUS_LEARNING": "0"})
+        scope.start()
+        self.addCleanup(scope.stop)
+        self.library = PolicyLibrary(self.root)
         self.context = {'name':'Synthetic Student','student_id':'MOCK-A','semester':SEMESTER,
             'course':'ISOM5510','absences':1,'conflicting_sessions':[], 'current_notice':{'session':2,'date':'2026-11-09'}}
         # Intentionally unreadable historical data proves the paused path does not initialize, read or rewrite it.
@@ -75,11 +72,6 @@ class ScopeFreeze(unittest.TestCase):
         self.assertTrue(answer['policy_analysis']['official'])
 
     def test_default_http_guard_and_ui(self):
-        try:
-            from app import create_app
-        except ModuleNotFoundError as exc:
-            if exc.name == 'flask': self.skipTest('Flask unavailable')
-            raise
         with patch('app.LearnedKnowledge',side_effect=AssertionError('paused service initialized')):
             app=create_app(self.root)
             client=app.test_client()

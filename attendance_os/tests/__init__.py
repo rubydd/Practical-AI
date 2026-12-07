@@ -1,0 +1,1 @@
+"""Attendance OS tests."""

@@ -14,6 +14,20 @@ python -m unittest discover -s tests -v
 
 The rebuild command reads `data/policies/approved/Official_Attendance_Policy.docx` and writes `data/vector_store/policy_index.json`. The CLI accepts optional `--source` and `--index` paths. The shell environment equivalents are `ATTENDANCE_POLICY_PATH` and `ATTENDANCE_VECTOR_INDEX`, documented in `.env.example`. There is no API key or network dependency. Rebuild after a policy revision. The CLI returns manual review if the source or index is missing or the index fingerprint no longer matches the source.
 
+## Automated tests and local policy validation
+
+Run `python -m pytest --import-mode=importlib -v` from `attendance_os`.
+The tests generate a synthetic Official Policy and a separate proposed
+Operational Guidelines fixture in temporary directories. They exercise
+document parsing, source authority, draft behavior, and revision handling
+without access to private files or an API key.
+
+To validate behavior against your authorized documents, keep the official
+source in `data/policies/approved/` and the proposed guidelines in
+`data/policies/operational/`. Rebuild the local index and review the
+resulting drafts with the local app. Passing CI does not validate the
+wording or interpretation of those documents.
+
 ## Retrieval and drafting
 
 - `policy_ingestion.py` reads Word XML in document order within each section, keeps the text of each policy clause and whole email template, and links supporting-document and sick-leave language. The JSON index includes the document fingerprint, exact excerpts, table row or body block locators, and sparse TF-IDF vectors.

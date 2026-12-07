@@ -2,11 +2,17 @@ import unittest
 from services.followup import compose, retrieval_text
 from services.policy_library import PolicyLibrary
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from tests.policy_fixtures import install_policy_fixtures
 
 class FollowupTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.rules = {r['id']: r for r in PolicyLibrary(Path(__file__).resolve().parents[1]/'data').content()['rules']}
+        temp = TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        directory = Path(temp.name)
+        install_policy_fixtures(directory, cls.addClassCleanup)
+        cls.rules = {rule['id']: rule for rule in PolicyLibrary(directory).content()['rules']}
 
     def draft(self, ids, text, matches=()):
         return compose({'mode':'guidance'}, {'name':'Student','course':'ISOM5460'}, text, [self.rules[i] for i in ids], matches, [])

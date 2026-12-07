@@ -1,13 +1,11 @@
 """Synthetic service-level regression cases. No external calls, no real data."""
-import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 from openpyxl import Workbook
-from services.policy_ingestion import build_index, W, paragraph
+from services.policy_ingestion import W, paragraph
 from services.policy_library import PolicyLibrary
 from services.learned_knowledge import LearnedKnowledge, clean_fields, extract_candidate
 from services.reply_pipeline import generate_followup
@@ -21,16 +19,15 @@ from services.database import AttendanceStore, REGISTER, FIELDS
 from services.parser import SEMESTER, read_card_reader
 from io import BytesIO
 
-ROOT=Path(__file__).resolve().parents[1]
+from tests.policy_fixtures import install_policy_fixtures
+
 COURSE='ISOM5510'
 
 class EvaluationRegression(unittest.TestCase):
     def setUp(self):
         temp=TemporaryDirectory(); self.addCleanup(temp.cleanup); self.root=Path(temp.name)
-        env=patch.dict(os.environ, {'ATTENDANCE_LLM_ENDPOINT':'','ATTENDANCE_LLM_API_KEY':'','ATTENDANCE_VECTOR_INDEX':str(self.root/'index.json'),'ATTENDANCE_POLICY_PATH':str(ROOT/'data/policies/approved/Official_Attendance_Policy.docx')});env.start();self.addCleanup(env.stop)
-        self.source=ROOT/'data/policies/approved/Official_Attendance_Policy.docx'
-        build_index(self.source,self.root/'index.json')
-        self.library=PolicyLibrary(self.root, ROOT/'data/policies'); self.library.initialize()
+        self.source, self.index = install_policy_fixtures(self.root, self.addCleanup)
+        self.library = PolicyLibrary(self.root)
         self.knowledge=LearnedKnowledge(self.root)
         self.context={'name':'Synthetic Student','student_id':'MOCK-A','semester':SEMESTER,'course':COURSE,'absences':1,'conflicting_sessions':[],'current_notice':{'session':2,'date':'2026-11-09'}}
 
@@ -126,7 +123,7 @@ class EvaluationRegression(unittest.TestCase):
 
     def test_notification_levels(self):
         for count,expected in ((1,'absence_reminder_1'),(2,'absence_reminder_2'),(3,'formal_warning'),(4,None)):
-            result=generate_email(AttendanceInput(COURSE,4,'L2','2026-11-09','Absent',count,8),source=self.source,target=self.root/'index.json')
+            result=generate_email(AttendanceInput(COURSE,4,'L2','2026-11-09','Absent',count,8),source=self.source,target=self.index)
             self.assertEqual(result['notification_type'],expected)
             self.assertEqual(result['action'],'generate_email' if expected else 'manual_review')
 

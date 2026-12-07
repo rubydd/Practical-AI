@@ -10,7 +10,8 @@ from openpyxl import Workbook
 from app import create_app
 from services.database import REGISTER, FIELDS
 from services.parser import SEMESTER
-from services.policy_ingestion import build_index, policy_path
+from services.policy_library import OPERATIONAL_NAME
+from tests.policy_fixtures import install_policy_fixtures
 
 
 class CaseAssistantTests(unittest.TestCase):
@@ -39,8 +40,7 @@ class CaseAssistantTests(unittest.TestCase):
         log.append(["a"*64, "synthetic.xlsx", "ISOM5460", 6, "L3", "2026-09-10", "2026-09-10", 2, 1, 1])
         workbook.save(cls.master)
         cls.before = cls.master.read_bytes()
-        cls.policy = data / "index.json"
-        build_index(policy_path(), cls.policy)
+        cls.source, cls.policy = install_policy_fixtures(data, cls.addClassCleanup)
         # This historical suite includes the preserved experimental learning lifecycle.
         # The default-disabled MVP is tested separately in test_scope_freeze.py.
         cls.client = create_app(data, continuous_learning=True).test_client()
@@ -184,10 +184,16 @@ class CaseAssistantTests(unittest.TestCase):
 
         self.assertIn(b"Policy Center", self.client.get("/policy-center").data)
         inventory = self.client.get("/api/policy").json
-        self.assertEqual([item["level"] for item in inventory["documents"]], [1,2])
+        self.assertEqual(
+            [(item["type"], item["level"], item["approval_status"]) for item in inventory["documents"]],
+            [("official", 1, "Program approved"), ("operational", 2, "Proposed — pending Program approval")],
+        )
         self.assertEqual({rule["id"] for rule in inventory["rules"]}, {"OP-01","OP-02","OP-03","OP-04"})
         with self.client.get("/api/policy/documents/approved-attendance") as approved:
-            self.assertEqual(approved.data, self.source_bytes())
+            self.assertEqual(approved.data, self.source.read_bytes())
+        operational = self.source.parent.parent / "operational" / OPERATIONAL_NAME
+        with self.client.get("/api/policy/documents/proposed-operations") as proposed:
+            self.assertEqual(proposed.data, operational.read_bytes())
         case = {"student":self.selection, "inquiry":"A documented Program event conflicts with the assigned session.",
                 "scenario":"Official Program event conflicts with scheduled class",
                 "reply":"Dear [Student], the office will verify the Program arrangement and the evidence from the replacement class.",
@@ -228,9 +234,6 @@ class CaseAssistantTests(unittest.TestCase):
             {"kind":"email","text":"A required Program event conflicts with my original class. Please confirm."}
         ])["answer"]["staff_guidance"]])
         self.assertEqual(self.master.read_bytes(),self.before)
-
-    def source_bytes(self):
-        return policy_path().read_bytes()
 
     def test_hkust_embeddings_use_only_supplied_safe_input(self):
         from services.knowledge_vectors import anonymous_signature, hkust_embeddings

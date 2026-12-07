@@ -6,8 +6,9 @@ from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
 from services.email_generator import generate_email
-from services.policy_ingestion import W, build_index, paragraph, policy_path
+from services.policy_ingestion import W, build_index, load_index, paragraph
 from services.rag import AttendanceInput
+from tests.policy_fixtures import install_policy_fixtures
 
 
 class PolicyRagTests(unittest.TestCase):
@@ -16,9 +17,8 @@ class PolicyRagTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.temp.cleanup)
         cls.directory = Path(cls.temp.name)
-        cls.source = policy_path()
-        cls.index = cls.directory / "index.json"
-        cls.policy = build_index(cls.source, cls.index)
+        cls.source, cls.index = install_policy_fixtures(cls.directory, cls.addClassCleanup)
+        cls.policy = load_index(cls.source, cls.index)
         cls.attendance = AttendanceInput("ISOM5460", 5, "L1", "2026-12-06", "Absent", 1, 8)
 
     def draft(self, count=1, **changes):
