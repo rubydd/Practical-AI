@@ -7,7 +7,7 @@ const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;'
 const notificationLabels={absence_reminder_1:'First Reminder',absence_reminder_2:'Second Reminder',formal_warning:'Formal Warning'};
 const validRecipient=email=>/^[a-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email);
 const hasDraft=task=>task.policy?.action==='generate_email'&&task.policy.subject&&task.policy.body;
-const sendable=task=>hasDraft(task)&&validRecipient(task.email);
+const sendable=task=>Boolean(hasDraft(task));
 const flaggedByPolicy=task=>{
  const limit=task.policy?.policy_interpretation?.withdrawal_threshold?.more_than_absences;
  return Number.isInteger(limit)&&task.total>limit;
@@ -94,12 +94,12 @@ function taskCard(t){
  let actions=button(hasDraft(t)?'View Email':review?'View Policy':'View Record','view');
  if(t.sent&&!t.archived)actions+=button('Undo','undo');
  if(!t.sent&&sendable(t)){
-   actions+=button('Copy Recipient','to')+button('Copy Subject','subject')+button('Copy Email Body','body')+button('Mark as Sent','sent');
+   actions+=(contact?button('Copy Recipient','to'):'')+button('Copy Subject','subject')+button('Copy Email Body','body')+button('Mark as Sent','sent');
  }
- const badge=t.sent?(t.archived?'Completed · Previous upload':'Completed'):review?'Needs Review':'Not Sent';
- const reason=review?'<p class="muted">'+escape(t.policy?.review_reason||(contact?'Policy draft unavailable.':'Verify recipient email in the master roster.'))+'</p>':'';
+ const badge=t.sent?(t.archived?'Completed · Previous upload':'Completed'):review?'Policy Exception':'Ready to Send';
+ const reason=review?'<p class="muted">'+escape(t.policy?.review_reason||'Policy draft unavailable.')+'</p>':'';
  const label=notificationLabels[t.policy?.notification_type]||'';
- return '<article class="card task'+(flagged?' flag':'')+'"><div class="row"><h3>'+escape(t.name||'Student')+' <small>· '+escape(t.studentId)+'</small></h3><span class="tag '+(t.sent?'success':(flagged||review)?'warning':'')+'">'+badge+'</span></div><small>'+ (contact?escape(t.email):'Verify recipient email in the master roster')+'</small><div class="facts"><span>'+escape(t.course)+(t.semester?' · '+escape(t.semester):'')+' · '+escape(t.section)+' · Session '+t.session+'</span><span>'+dateLabel(t.date)+'</span><strong class="'+(flagged?'warning':'')+'">'+t.count+' cumulative absence'+(t.count===1?'':'s')+'</strong>'+ (label?'<span>'+escape(label)+'</span>':'')+'</div>'+reason+'<div class="actions">'+actions+'</div></article>';
+ return '<article class="card task'+(flagged?' flag':'')+'"><div class="row"><h3>'+escape(t.name||'Student')+' <small>· '+escape(t.studentId)+'</small></h3><span class="tag '+(t.sent?'success':(flagged||review)?'warning':'')+'">'+badge+'</span></div><small>'+ (contact?escape(t.email):'Recipient not available — enter manually in Outlook')+'</small><div class="facts"><span>'+escape(t.course)+(t.semester?' · '+escape(t.semester):'')+' · '+escape(t.section)+' · Session '+t.session+'</span><span>'+dateLabel(t.date)+'</span><strong class="'+(flagged?'warning':'')+'">'+t.count+' cumulative absence'+(t.count===1?'':'s')+'</strong>'+ (label?'<span>'+escape(label)+'</span>':'')+'</div>'+reason+'<div class="actions">'+actions+'</div></article>';
 }
 function renderEmailMetrics(queueCount=pending().length){
  const sentCount=recordedSentCount(), warned=warnings().length;
@@ -304,54 +304,57 @@ async function refreshEmailTasks(){
  }catch(error){$('emailTaskStatus').textContent=error.message}
  finally{button.disabled=false}
 }
-async function upload(file){
- if(busy||!file)return;
- $('result').hidden=true;
- if(!/\.xlsx$/i.test(file.name)||!file.size){$('processing').textContent='Choose a non-empty .xlsx export.';return}
- if(file.size>10*1024*1024){$('processing').textContent='Choose an export no larger than 10 MB.';return}
- busy=true;$('browse').disabled=true;$('processing').textContent='Processing '+file.name+'…';
- try{
-   const form=new FormData();form.append('file',file);
-   let response=await fetch('/api/upload',{method:'POST',body:form});
-   let payload=await response.json();
-   while(response.status===409&&payload.replacement_required){
+async function uploadOne(file){
+ if(!/\.xlsx$/i.test(file.name)||!file.size)throw Error('Choose a non-empty .xlsx export.');
+ if(file.size>10*1024*1024)throw Error('Choose an export no larger than 10 MB.');
+ const form=new FormData();form.append('file',file);
+ for(let attempt=0;attempt<5;attempt++){
+   const response=await fetch('/api/upload',{method:'POST',body:form});
+   const payload=await response.json();
+   if(response.status===422&&payload.date_format_required){
+     if(!window.confirm(file.name+'\n\n'+payload.error+'\n\nImport using MM/DD/YYYY?'))return {status:'Skipped',message:'Date confirmation declined.'};
+     form.set('date_format','MDY');continue;
+   }
+   if(response.status===409&&payload.replacement_required){
      const prior=payload.existing;
-     const message=prior.name+' is already recorded for '+prior.course+' Session '+prior.session+' ('+prior.section+'). Replace the original file and the attendance data for this session and section? Emails marked as sent will be kept.';
-     if(!window.confirm(message)){
-       preserveSentHistory(payload.previous_tasks);
-       $('processing').textContent='Replacement cancelled. The existing file and attendance are unchanged.';
-       await refreshEmailTasks();
-       return;
-     }
-     preserveSentHistory(payload.previous_tasks);
-     form.set('replace_id',prior.id);
-     response=await fetch('/api/upload',{method:'POST',body:form});
-     payload=await response.json();
+     preserveSentHistory(payload.previous_tasks||[]);
+     if(!window.confirm(file.name+'\n\n'+prior.name+' is already recorded for '+prior.course+' Session '+prior.session+' ('+prior.section+'). Replace its attendance? Emails marked as sent will be kept.'))return {status:'Skipped',message:'Replacement declined; existing attendance retained.'};
+     form.set('replace_id',prior.id);continue;
    }
    if(!response.ok)throw Error(payload.error||'The upload could not be processed.');
-   showResult(payload.result,payload.duplicate);
-   if(payload.duplicate){
-     $('result').querySelector('h2').textContent='Already Processed';
+   return {status:payload.duplicate?'Already Processed':payload.replaced?'Replaced':'Imported',record:payload.result,message:payload.tasks_error||''};
+ }
+ throw Error('Too many confirmation retries. Try this file again.');
+}
+function renderBatchResults(results,total){
+ const count=results.filter(r=>r.record).length;
+ $('result').hidden=false;
+ $('result').innerHTML='<h2>Batch Upload Results</h2><p>'+count+' successful · '+results.filter(r=>r.status==='Failed').length+' failed · '+results.filter(r=>r.status==='Skipped').length+' skipped · '+results.length+'/'+total+' processed</p>'+results.map(r=>{
+   const x=r.record;
+   return '<div class="block file"><strong>'+escape(r.name)+'</strong> <span class="tag '+(x?'success':'warning')+'">'+escape(r.status)+'</span>'+(x?'<div class="facts"><span>'+escape(x.course)+' · '+escape(x.section)+' · Session '+escape(x.session)+'</span><span>'+dateLabel(x.date)+'</span><span>'+x.total+' students · '+x.present+' present · '+x.absent+' absent</span></div>':'')+(r.message?'<p>'+escape(r.message)+'</p>':'')+(x?.warnings?.length?'<details><summary>Attendance validation warnings ('+x.warnings.length+')</summary><ul>'+x.warnings.map(w=>'<li>'+escape(w)+'</li>').join('')+'</ul></details>':'')+'</div>';
+ }).join('');
+}
+async function uploadBatch(files){
+ if(busy||!files.length)return;
+ busy=true;$('browse').disabled=true;$('refreshEmailTasks').disabled=true;$('result').hidden=true;
+ const results=[];
+ try{
+   for(const file of files){
+     $('processing').textContent='Processing '+(results.length+1)+' of '+files.length+': '+file.name+'…';
+     try{results.push({name:file.name,...await uploadOne(file)})}
+     catch(error){results.push({name:file.name,status:'Failed',message:error.message||'Could not reach the local attendance server.'})}
+     renderBatchResults(results,files.length);
    }
-   if(payload.replaced)$('result').querySelector('h2').textContent='Attendance Replaced';
-   showValidation(payload.result);$('processing').textContent='';
-   $('refreshEmailTasks').textContent='Refresh Email Tasks';
-   $('emailTaskStatus').textContent=payload.tasks_error||'';
-   if(Array.isArray(payload.tasks)){
-     showTasks(payload.tasks);$('emailQueue').hidden=false;
-   }
- }catch(error){$('processing').textContent=error.message||'Could not reach the local attendance server.'}
- finally{busy=false;$('browse').disabled=false;$('file').value=''}
+   $('processing').textContent='Batch complete. Review individual file results below.';
+   await refreshEmailTasks();
+ }finally{busy=false;$('browse').disabled=false;$('refreshEmailTasks').disabled=false;$('file').value=''}
 }
 $('refreshEmailTasks').onclick=refreshEmailTasks;
 $('browse').onclick=()=>$('file').click();
-$('file').onchange=()=>upload($('file').files[0]);
+$('file').onchange=()=>uploadBatch(Array.from($('file').files));
 for(const type of ['dragover','dragleave','drop'])$('drop').addEventListener(type,event=>{
  event.preventDefault();$('drop').classList.toggle('active',type==='dragover');
- if(type==='drop'){
-   if(event.dataTransfer.files.length!==1){$('processing').textContent='Drop one card reader file at a time.';return}
-   upload(event.dataTransfer.files[0]);
- }
+ if(type==='drop')uploadBatch(Array.from(event.dataTransfer.files));
 });
 document.addEventListener('click',event=>{
  const button=event.target.closest('button');
@@ -370,6 +373,7 @@ document.addEventListener('click',event=>{
    return;
  }
  if(action!=='undo'&&!sendable(task))return;
+ if(action==='to'&&!validRecipient(task.email)){feedback('Enter the recipient manually in Outlook.');return}
  if(['to','subject','body'].includes(action)){copy(email[action]);return}
  if(action==='sent'||action==='undo'){
    saveStatus(task,action==='sent'?today():null);

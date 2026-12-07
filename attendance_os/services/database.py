@@ -99,6 +99,11 @@ class AttendanceStore:
             return path
         raise ValueError("An original file already occupies the storage path.")
 
+    def has_master_source(self):
+        return self.master.is_file() or (self.template is not None and (
+            self.template.is_file() or self.legacy_master.is_file()
+        ))
+
     def ensure_master(self):
         with self.lock:
             self._ensure_master()
@@ -106,9 +111,9 @@ class AttendanceStore:
     def _ensure_master(self):
         if self.initialized and self.master.exists():
             return
+        if not self.has_master_source():
+            raise ValueError(f"Add a Master File for {self.course} in {self.semester} before uploading attendance.")
         if self.template is None:
-            if not self.master.is_file():
-                raise ValueError(f"Add a Master File for {self.course} in {self.semester} before uploading attendance.")
             self.initialized = True
             return
         self.course_dir.mkdir(parents=True, exist_ok=True)
@@ -152,7 +157,7 @@ class AttendanceStore:
                 book.close()
         for row in files:
             original = self.original_path(row)
-            attendance = read_card_reader(original.read_bytes()) if original else None
+            attendance = read_card_reader(original.read_bytes(), archived_date=row["date"]) if original else None
             row.update(semester=self.semester, event_id=attendance.event_id if attendance else None,
                        original_available=original is not None)
         sessions = []
@@ -183,25 +188,26 @@ class AttendanceStore:
             book = load_workbook(self.master)
             try:
                 prior = records(book)
+                import_warnings = list(attendance.warnings)
                 def result(item):
                     return {**item, "semester": attendance.semester, "event_id": attendance.event_id,
-                            "warnings": attendance.warnings}
+                            "warnings": import_warnings}
 
                 slot = next((row for row in prior if
                              (row["course"], row["session"], row["section"]) ==
                              (attendance.course, attendance.session, attendance.section)), None)
                 previous = None
                 if slot:
-                    if replace_id != slot["id"]:
-                        raise ReplacementRequired(slot, absence_tasks(book, [slot], self.semester, self.course))
                     if digest == slot["id"]:
                         if not self.original_path(slot):
                             self._save_original(slot, content)
                         return result(slot), True, False
+                    if replace_id != slot["id"]:
+                        raise ReplacementRequired(slot, absence_tasks(book, [slot], self.semester, self.course))
                     archive = self.original_path(slot)
                     if not archive:
                         raise ValueError("The previous original file is missing. Restore it before replacing this session.")
-                    previous = read_card_reader(archive.read_bytes())
+                    previous = read_card_reader(archive.read_bytes(), archived_date=slot["date"])
                 elif replace_id:
                     raise ValueError("The previous upload could not be confirmed. Select the file again.")
 
@@ -209,8 +215,8 @@ class AttendanceStore:
                     if row is slot:
                         continue
                     archive = self.original_path(row)
-                    if archive and read_card_reader(archive.read_bytes()).event_id == attendance.event_id:
-                        raise ValueError("This Event ID is already registered for another session or section.")
+                    if archive and read_card_reader(archive.read_bytes(), archived_date=row["date"]).event_id == attendance.event_id:
+                        import_warnings.append(f"Source Event ID {attendance.event_id} is also used by {row['course']} Session {row['session']} ({row['section']}) in {row['name']}. Imported independently as Session {attendance.session} ({attendance.section}); verify the source metadata if needed.")
 
                 apply_attendance(book, attendance, previous)
                 total = len(attendance.students)

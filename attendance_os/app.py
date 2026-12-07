@@ -1,27 +1,52 @@
 import csv
 from io import BytesIO, StringIO
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 import re
+import os
 
 from filelock import Timeout
-from flask import Flask, abort, jsonify, render_template, request, send_file
+from flask import Flask, abort, jsonify, render_template, request, send_file, url_for
 
-from services.case_assistant import analyze_case, draft_student_reply
+from services.case_assistant import analyze_case
+from services.followup import retrieval_text
+from services.reply_pipeline import generate_followup, enrich_with_knowledge
 from services.student_context import search_students, student_context
+from services.learned_knowledge import CATEGORIES, LearnedKnowledge, clean_fields, extract_candidate
+from services.policy_library import PolicyLibrary
+from services.policy_review import generate_review, report_path
 from services.database import AttendanceStore, ReplacementRequired, atomic_write, semester_folder
 from services.master_registration import SemesterRequired, register_master
-from services.parser import COURSE, SEMESTER, normalize_semester, read_card_reader
+from services.parser import COURSE, SEMESTER, normalize_semester, read_card_reader, DateFormatConfirmation
 from services.task_manager import with_policy_draft
 
 ROOT = Path(__file__).resolve().parent
 MAX_FILE_SIZE = 10 * 1024 * 1024
 
 
-def create_app(data_dir=None):
+def create_app(data_dir=None, *, continuous_learning=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE + 65536
     directory = Path(data_dir) if data_dir else ROOT / "data"
     template = ROOT / "data" / "excel_templates" / "master.xlsx"
+    library = PolicyLibrary(directory, ROOT / "data/policies")
+    if continuous_learning is None:
+        continuous_learning = os.environ.get("ATTENDANCE_CONTINUOUS_LEARNING", "0") == "1"
+    app.config["CONTINUOUS_LEARNING"] = bool(continuous_learning)
+    knowledge = LearnedKnowledge(directory) if continuous_learning else None
+
+    @app.context_processor
+    def feature_flags():
+        return {"continuous_learning": bool(continuous_learning)}
+
+    @app.before_request
+    def guard_paused_features():
+        if not continuous_learning and (
+            request.path.startswith("/api/policy/")
+            or request.path in ("/policy-center", "/api/policy", "/api/assistant/guidance")
+        ):
+            abort(404)
 
     def store_for(semester=SEMESTER, course=COURSE):
         return AttendanceStore(directory, template, semester, course)
@@ -36,13 +61,15 @@ def create_app(data_dir=None):
         except ValueError:
             abort(404)
         store = store_for(semester, course)
-        if store.template is None and not store.master.is_file():
+        if not store.has_master_source():
             abort(404)
         return store
 
     def all_stores(initialize=True):
         if initialize:
-            store_for().ensure_master()
+            default_store = store_for()
+            if default_store.has_master_source():
+                default_store.ensure_master()
         for path in sorted((directory / "semesters").glob("*/*/*_Master.xlsx")):
             semester_dir, course = path.parent.parent.name, path.parent.name
             if not re.fullmatch(r"[A-Z]{2,6}\d{4}[A-Z]?", course):
@@ -122,6 +149,148 @@ def create_app(data_dir=None):
         return messages
 
 
+    def source_analysis(text, category=None):
+        contents = library.content()
+        rules = library.relevant(text, contents)
+        if category and category in CATEGORIES and not rules:
+            rules = [rule for rule in contents["rules"] if rule["category"] == category]
+        topics = {topic for rule in rules for topic in rule["official"]}
+        if re.search(r"\b(?:withdrawal|warning|threshold|absence limit)\b", text, re.I):
+            topics.update(("withdrawal", "course_discretion"))
+        return {
+            "category": rules[0]["category"] if rules else "other",
+            "official_references": [item["locator"] for item in contents["official"]
+                                    if item.get("topic") in topics],
+            "operational_rule_ids": [rule["id"] for rule in rules],
+            "gap_summary": " ".join(rule["gap"] for rule in rules),
+        }
+
+    def selected_case_context(payload):
+        student = payload.get("student")
+        context = assistant_context(student if isinstance(student, dict) else {})
+        if context is None:
+            raise ValueError("The selected student is not in the course master.")
+        return context
+
+    @app.get("/policy-center")
+    def policy_center():
+        return render_template("index.html", page="policy"), {"Cache-Control": "no-store"}
+
+    @app.get("/api/policy")
+    def policy_inventory():
+        content = library.content()
+        entries = knowledge.list_cases() if knowledge is not None else []
+        semesters = set(item["semester"] for item in entries)
+        semesters.update(store.semester for store in all_stores(initialize=False))
+        content.update(cases=entries, semesters=sorted(semesters or {SEMESTER}, reverse=True),
+                       categories=CATEGORIES)
+        return assistant_response(content)
+
+    @app.get("/api/policy/documents/<document_id>")
+    def policy_document(document_id):
+        path = library.document_path(document_id)
+        if path is None:
+            abort(404)
+        return send_file(path, as_attachment=True, max_age=0)
+
+    @app.post("/api/policy/extract")
+    def policy_extract():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or payload.get("anonymized") is not True:
+            return assistant_response({"error":"Confirm you removed personal information before extraction."}, 400)
+        try:
+            context = selected_case_context(payload)
+            fields = clean_fields(payload, context)
+            analysis = source_analysis(" ".join((fields["inquiry"], fields["scenario"])), payload.get("category"))
+            if not fields["inquiry"]:
+                raise ValueError("Enter an anonymized inquiry before extraction.")
+            if not fields["reply"] and payload.get("reusable") is not True:
+                return assistant_response({"entry":{**fields, **analysis, "authority_level":3,
+                                                     "scenario":fields["scenario"] or CATEGORIES[analysis["category"]],
+                                                     "gap":fields["gap"] or analysis["gap_summary"],
+                                                     "reusable":False}})
+            entry = extract_candidate(payload, context, analysis)
+        except ValueError as error:
+            return assistant_response({"error":str(error)}, 400)
+        return assistant_response({"entry":entry})
+
+    @app.post("/api/policy/cases")
+    def save_policy_case():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or payload.get("approved") is not True:
+            return assistant_response({"error":"Review and confirm the entry before saving."}, 400)
+        try:
+            context = selected_case_context(payload)
+            fields = clean_fields(payload, context)
+            analysis = source_analysis(" ".join((fields["inquiry"], fields["scenario"])), payload.get("category"))
+            item, updated = knowledge.save(context["semester"], context["course"], fields,
+                                           analysis, payload.get("reusable") is True)
+        except ValueError as error:
+            return assistant_response({"error":str(error)}, 400)
+        return assistant_response({"entry":item, "updated_existing":updated}, 201)
+
+    @app.patch("/api/policy/cases/<case_id>")
+    def edit_policy_case(case_id):
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or payload.get("approved") is not True:
+            return assistant_response({"error":"Confirm the change before saving."}, 400)
+        existing = next((entry for entry in knowledge.list_cases() if entry["id"] == case_id), None)
+        if existing is None:
+            abort(404)
+        if payload.get("archive") is True:
+            return assistant_response({"entry":knowledge.set_status(case_id, archive=True)})
+        try:
+            fields = clean_fields(payload)
+            analysis = source_analysis(" ".join((fields["inquiry"],fields["scenario"])), existing["category"])
+            item, _ = knowledge.save(existing["semester"],existing["course"],fields,analysis,
+                                     payload.get("reusable") is True,case_id=case_id)
+        except ValueError as error:
+            return assistant_response({"error":str(error)}, 400)
+        return assistant_response({"entry":item})
+
+    @app.post("/api/policy/cases/<case_id>/reuse")
+    def case_reused(case_id):
+        if knowledge.set_status(case_id) is None:
+            return assistant_response({"error":"This case is no longer available for reuse."}, 404)
+        return assistant_response({"recorded":True})
+
+    @app.post("/api/policy/reviews")
+    def semester_policy_review():
+        payload = request.get_json(silent=True)
+        try:
+            semester = normalize_semester(payload.get("semester") if isinstance(payload, dict) else None)
+            generate_review(library, semester, knowledge.list_cases())
+        except ValueError as error:
+            return assistant_response({"error":str(error)}, 400)
+        return assistant_response({"download_url":url_for("download_policy_review", semester=semester)}, 201)
+
+    @app.get("/api/policy/reviews/download")
+    def download_policy_review():
+        try:
+            semester = normalize_semester(request.args.get("semester"))
+        except ValueError:
+            abort(404)
+        path = report_path(library.root, semester)
+        if not path.is_file():
+            abort(404)
+        return send_file(path, as_attachment=True, max_age=0)
+
+    @app.post("/api/assistant/guidance")
+    def save_staff_guidance():
+        # Compatibility for browsers still running the earlier approved-guidance form.
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or payload.get("approved") is not True:
+            return assistant_response({"error": "Confirm that the text is approved for staff reuse."}, 400)
+        try:
+            context = selected_case_context(payload)
+            fields = clean_fields({**payload, "inquiry":payload.get("scenario"),
+                                   "limitations":"Verify circumstances and Program authority before reuse."}, context)
+            analysis = source_analysis(fields["scenario"])
+            item, updated = knowledge.save(context["semester"],context["course"],fields,analysis,True)
+        except ValueError as error:
+            return assistant_response({"error":str(error)}, 400)
+        return assistant_response({"guidance":{"id":item["id"],"updated_existing":updated}}, 201)
+
     @app.post("/api/assistant/reply")
     def assistant_reply():
         payload = request.get_json(silent=True)
@@ -138,9 +307,17 @@ def create_app(data_dir=None):
             if student is not None and not isinstance(student, dict):
                 raise ValueError("The student context is invalid.")
             context = assistant_context(student) if student else None
+            notice_id = payload.get("notice_id")
+            if context and isinstance(notice_id, str):
+                context["current_notice"] = next(
+                    (notice for notice in context["notifications"] if notice["id"] == notice_id), None
+                )
         except ValueError as error:
             return assistant_response({"error": str(error)}, 400)
-        return assistant_response({"answer": draft_student_reply(messages, context=context, history=history)})
+        if student and context is None:
+            return assistant_response({"error":"The selected student is not in the course master."}, 404)
+        answer = generate_followup(messages, context, history, library, knowledge)
+        return assistant_response({"answer":answer})
 
     @app.post("/api/assistant/chat")
     def assistant_chat():
@@ -152,7 +329,8 @@ def create_app(data_dir=None):
             return assistant_response({"error": str(error)}, 400)
         if context is None:
             return assistant_response({"error": "The selected student is no longer in this master."}, 404)
-        return assistant_response({"context": context, "answer": analyze_case(context, messages)})
+        return assistant_response({"context":context,
+                                   "answer":enrich_with_knowledge(analyze_case(context,messages),retrieval_text(messages, []),context,library,knowledge)})
 
     @app.post("/api/masters")
     def add_master():
@@ -171,9 +349,11 @@ def create_app(data_dir=None):
     def upload():
         try:
             name, content = uploaded_workbook()
-            attendance = read_card_reader(content)
+            attendance = read_card_reader(content, date_format=request.form.get("date_format"))
             store = store_for(attendance.semester, attendance.course)
             result, duplicate, replaced = store.import_file(content, name, request.form.get("replace_id"), attendance)
+        except DateFormatConfirmation as error:
+            return jsonify(error=str(error), date_format_required=True, suggested_date=error.suggested_date), 422
         except ReplacementRequired as conflict:
             return jsonify(replacement_required=True, existing=conflict.existing,
                            previous_tasks=conflict.previous_tasks), 409

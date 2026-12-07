@@ -44,7 +44,8 @@ WITHDRAWAL = re.compile(r"required to withdraw from the course.*?[“\"]W[”\"]
 def references(index, chunks):
     selected = {chunk["id"]: chunk for chunk in chunks}
     return [{"document": index["document"], "section": chunk["section"], "locator": chunk["locator"],
-             "excerpt": chunk["excerpt"]} for chunk in selected.values()]
+             "excerpt": chunk["excerpt"], "document_type":"official", "authority_level":1,
+             "version":chunk.get("version"), "topic":chunk.get("topic"), "chunk_id":chunk.get("id"), "approval_status":"Program approved"} for chunk in selected.values()]
 
 
 def retrieve(attendance, source=None, target=None):

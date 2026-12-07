@@ -1,6 +1,6 @@
 # Phase 3 Policy RAG
 
-The standalone module reads the supplied MSBA Word policy and templates. The same module powers the Flask email queue. Upload attendance or select **Load Saved Email Tasks**, then open **View Email → Policy Evidence**. Staff-review cases appear under **Needs Review**. If the policy is missing or stale, attendance remains saved and drafts can be retried with **Refresh Email Tasks**.
+The standalone module reads the supplied MSBA Word policy and templates. The same module powers the Flask email queue. Upload attendance or select **Load Saved Email Tasks**, then open **View Email → Policy Evidence**. Staff-review cases appear under **Policy Exceptions — No Draft Available**. If the policy is missing or stale, attendance remains saved and drafts can be retried with **Refresh Email Tasks**.
 
 ## Run locally
 
@@ -12,7 +12,7 @@ python test_rag.py --student-name "Mock Student" --course-code ISOM5460 --sectio
 python -m unittest discover -s tests -v
 ```
 
-The rebuild command reads `data/policies/attendance_policy.docx` and writes `data/vector_store/policy_index.json`. The CLI accepts optional `--source` and `--index` paths. The shell environment equivalents are `ATTENDANCE_POLICY_PATH` and `ATTENDANCE_VECTOR_INDEX`, documented in `.env.example`. There is no API key or network dependency. Rebuild after a policy revision. The CLI returns manual review if the source or index is missing or the index fingerprint no longer matches the source.
+The rebuild command reads `data/policies/approved/Official_Attendance_Policy.docx` and writes `data/vector_store/policy_index.json`. The CLI accepts optional `--source` and `--index` paths. The shell environment equivalents are `ATTENDANCE_POLICY_PATH` and `ATTENDANCE_VECTOR_INDEX`, documented in `.env.example`. There is no API key or network dependency. Rebuild after a policy revision. The CLI returns manual review if the source or index is missing or the index fingerprint no longer matches the source.
 
 ## Retrieval and drafting
 
@@ -23,3 +23,5 @@ The rebuild command reads `data/policies/attendance_policy.docx` and writes `dat
 The document supports reminders for one and two absences and a formal warning for three. More than three absences go to staff review because there is no matching template. The withdrawal rule is stated for eight-session courses. Drafts include that consequence only when the input confirms the course has eight sessions. A known mismatch at the warning threshold, an exception, an unresolved status, or conflicting clauses returns manual review. The warning excerpt retains the source's conditional consequences. The draft limits itself to the supported warning and, when confirmed applicable, the eight-session withdrawal provision.
 
 The absence count comes from the caller. The module never reads attendance spreadsheets or sends email.
+
+The assistant can also use a separate proposed operational source. The Policy Center, case retrieval, knowledge extraction and updates, and semester-end review are disabled by default. Static document retrieval and indexing remain enabled. See the application README for the preserved future-development workflow.

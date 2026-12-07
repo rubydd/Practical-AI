@@ -31,7 +31,11 @@ CLAUSES = {
 
 
 def policy_path():
-    return Path(os.environ.get("ATTENDANCE_POLICY_PATH", ROOT / "data/policies/attendance_policy.docx"))
+    configured = os.environ.get("ATTENDANCE_POLICY_PATH")
+    if configured:
+        return Path(configured)
+    approved = ROOT / "data/policies/approved/Official_Attendance_Policy.docx"
+    return approved if approved.is_file() else ROOT / "data/policies/attendance_policy.docx"
 
 
 def index_path():
@@ -129,12 +133,13 @@ def vector(text, idf):
 def build_index(source=None, target=None):
     source, target = Path(source or policy_path()), Path(target or index_path())
     content = source.read_bytes()
-    chunks = extract_chunks(content)
+    chunks = [{**chunk, "document_type":"official", "authority_level":1, "version":None,
+               "approval_status":"Program approved"} for chunk in extract_chunks(content)]
     if not chunks:
         raise ValueError("The policy has no indexable content.")
     document_frequency = Counter(term for chunk in chunks for term in set(tokens(chunk["excerpt"])))
     idf = {term: 1+math.log((1+len(chunks))/(1+frequency)) for term, frequency in document_frequency.items()}
-    index = {"version": VERSION, "document": SOURCE_NAME if source.name == "attendance_policy.docx" else source.name,
+    index = {"version": VERSION, "document": SOURCE_NAME if source.name in {"attendance_policy.docx", "Official_Attendance_Policy.docx"} else source.name,
              "sha256": sha256(content).hexdigest(), "idf": idf, "chunks": chunks,
              "vectors": [vector(chunk["excerpt"], idf) for chunk in chunks]}
     target.parent.mkdir(parents=True, exist_ok=True)

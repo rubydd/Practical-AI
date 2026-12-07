@@ -58,12 +58,26 @@ def norm_id(value):
     return text[:-2] if text.endswith(".0") else text
 
 
-def parse_event_datetime(value):
+class DateFormatConfirmation(ValueError):
+    def __init__(self, message, suggested_date):
+        super().__init__(message)
+        self.suggested_date = suggested_date.isoformat()
+
+
+def semester_date_plausible(value, semester):
+    # Broad calendar guard, not an official HKUST term timetable.
+    year = int(semester[:4])
+    if ' Fall' in semester:
+        return value.year == year and 8 <= value.month <= 12
+    return date(year, 8, 1) <= value <= date(year + 1, 8, 31)
+
+
+def parse_event_datetime(value, date_format='DMY'):
     if isinstance(value, datetime):
         return value
     text = str(value).strip()
-    # The school export uses day/month/year.
-    for fmt in ("%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+    prefix = "%m/%d/%Y" if date_format == "MDY" else "%d/%m/%Y"
+    for fmt in (prefix + " %H:%M", prefix + " %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
         try:
             return datetime.strptime(text, fmt)
         except ValueError:
@@ -71,7 +85,10 @@ def parse_event_datetime(value):
     raise ValueError("Expected a valid date and time.")
 
 
-def read_card_reader(content):
+def read_card_reader(content, date_format=None, archived_date=None):
+    if date_format not in (None, "DMY", "MDY"):
+        raise ValueError("Invalid date format selection.")
+    selected_format = date_format or "DMY"
     try:
         workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
     except Exception as error:
@@ -112,11 +129,32 @@ def read_card_reader(content):
             event_id = norm_id(row[3])
             if not event_id:
                 raise ValueError(f"Row {number} has no Event ID in column D.")
-            try:
-                start = parse_event_datetime(row[0])
-                end = parse_event_datetime(row[1]) if row[1] not in (None, "") else None
-            except ValueError as error:
-                raise ValueError(f"Row {number}: invalid event date or time in column A or B.") from error
+            if event is None:
+                candidates = {}
+                for fmt in ('DMY', 'MDY'):
+                    try:
+                        candidates[fmt] = parse_event_datetime(row[0], fmt).date()
+                    except ValueError:
+                        pass
+                if archived_date is not None:
+                    matches = [fmt for fmt, day in candidates.items() if day.isoformat() == str(archived_date)]
+                    if matches:
+                        selected_format = matches[0]
+                elif date_format is None:
+                    default = candidates.get('DMY')
+                    alternate = candidates.get('MDY')
+                    if (default is None or not semester_date_plausible(default, semester)) and alternate and semester_date_plausible(alternate, semester):
+                        raise DateFormatConfirmation(
+                            f"Row {number}, column A: {row[0]!s}. DD/MM/YYYY gives {default or 'invalid'}; MM/DD/YYYY gives {alternate}, which is plausible for {semester}. Confirm MM/DD/YYYY before importing.", alternate)
+            def timestamp(col, label):
+                try:
+                    return parse_event_datetime(row[col], selected_format)
+                except ValueError as error:
+                    raise ValueError(f"Row {number}, column {label}: invalid timestamp {row[col]!r}; expected {'DD/MM/YYYY' if selected_format == 'DMY' else 'MM/DD/YYYY'} HH:MM, ISO timestamp or Excel datetime.") from error
+            start = timestamp(0, 'A (Event Start At)')
+            end = timestamp(1, 'B (Event End At)') if row[1] not in (None, '') else None
+            if archived_date is None and not semester_date_plausible(start.date(), semester):
+                raise ValueError(f"Row {number}, column A: {row[0]!r} interpreted as {start.date()}, outside the broad calendar range for {semester}. Verify the event date and semester.")
             if end and end < start:
                 raise ValueError(f"Row {number}: the event ends before it starts.")
             current = (semester, course, event_id, int(session), section, start, end, name)
@@ -131,10 +169,7 @@ def read_card_reader(content):
             checkin = row[18]
             present = checkin is not None and str(checkin).strip() != ""
             if present:
-                try:
-                    checkin_date = parse_event_datetime(checkin).date()
-                except ValueError as error:
-                    raise ValueError(f"Row {number}: invalid check-in timestamp in column S.") from error
+                checkin_date = timestamp(18, 'S (Check-in at)').date()
                 if checkin_date != start.date():
                     raise ValueError(f"Row {number}: check-in date differs from Event Start At.")
             status = str(row[17] or "").strip()

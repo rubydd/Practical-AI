@@ -96,7 +96,13 @@ def course_attendance(workbook, course=COURSE):
             marks = {i: {"Y": "Present", "N": "Absent"}[mark]
                      for i, mark in enumerate(row[6:13], 1) if mark in ("Y", "N")}
             student["section_marks"][section] = marks
-            student["marks"].update(marks)
+            # Merge only after all sections have been examined.
     for student in students.values():
+        by_session = {}
+        for marks in student["section_marks"].values():
+            for session, mark in marks.items():
+                by_session.setdefault(session, set()).add(mark)
+        student["conflicting_sessions"] = sorted(session for session, values in by_session.items() if len(values)>1)
+        student["marks"] = {session:next(iter(values)) if len(values)==1 else "Conflict" for session,values in by_session.items()}
         student["absences"] = list(student["marks"].values()).count("Absent")
     return list(students.values())

@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Attendance OS · HKUST MSBA</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='email-threads-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='policy-center-1') }}">
 
 </head>
 <body>
-<header><div class="bar"><div class="brand">Attendance OS<small>HKUST MSBA Program Office</small></div><nav aria-label="Main navigation"><a href="/" {% if page == "home" %}aria-current="page"{% endif %}>Home</a><a href="/database" {% if page == "database" %}aria-current="page"{% endif %}>Database</a></nav></div></header>
-<main data-page="{{ page }}">
+<header><div class="bar"><div class="brand">Attendance OS<small>HKUST MSBA Program Office</small></div><nav aria-label="Main navigation"><a href="/" {% if page == "home" %}aria-current="page"{% endif %}>Home</a><a href="/database" {% if page == "database" %}aria-current="page"{% endif %}>Database</a>{% if continuous_learning %}<a href="/policy-center" {% if page == "policy" %}aria-current="page"{% endif %}>Policy Center</a>{% endif %}</nav></div></header>
+<main data-page="{{ page }}" data-continuous-learning="{{ '1' if continuous_learning else '0' }}">
 <section id="home" aria-label="Home" {% if page != "home" %}hidden{% endif %}>
-<div class="drop card" id="drop"><div><h1>Upload Card Reader File</h1><p class="muted">Drop one .xlsx file for one session and section.</p></div><button class="primary" id="browse">Browse Files</button><input hidden type="file" id="file" accept=".xlsx"></div>
+<div class="drop card" id="drop"><div><h1>Upload Card Reader Files</h1><p class="muted">Select or drop multiple .xlsx files. Each file should contain one session and section.</p></div><button class="primary" id="browse">Browse Files</button><input hidden type="file" id="file" accept=".xlsx" multiple></div>
 <p id="processing" role="status" aria-live="polite"></p>
 <section id="result" class="block card panel" hidden aria-label="File processing result"></section>
 <div class="actions"><button type="button" id="refreshEmailTasks">Load Saved Email Tasks</button></div>
@@ -22,7 +22,7 @@
 <div class="row"><h2>Ready-to-Send Emails</h2><button type="button" id="reviewSentStatus" hidden>Review Sent Status</button></div>
 <div id="ready" class="list" aria-live="polite"></div>
 </section>
-<section id="needsReview" class="block" hidden><h2>Needs Review</h2><div id="reviewList" class="list"></div></section>
+<section id="needsReview" class="block" hidden><h2>Policy Exceptions — No Draft Available</h2><div id="reviewList" class="list"></div></section>
 </div>
 <details id="studentEmailHistory" class="block">
   <summary id="historyLabel">Student Email History</summary>
@@ -53,6 +53,22 @@
 <p id="masterStatus" role="status" aria-live="polite"></p>
 <div id="records" class="block" aria-live="polite"></div>
 </section>
+{% if page == "policy" %}
+<section aria-label="Policy Center" class="policy-center">
+  <h1>Policy Center</h1>
+  <p id="policyStatus" role="status" aria-live="polite"></p>
+  <section class="card panel block"><h2>Official Policy</h2><div id="officialPolicies" class="list"></div></section>
+  <section class="card panel block"><h2>Operational Guidelines</h2><div id="operationalPolicies" class="list"></div></section>
+  {% if continuous_learning %}
+  <section class="card panel block"><h2>Policy Gaps and Learned Cases</h2><div id="policyCases" class="list"></div></section>
+  <section class="card panel block"><h2>Semester-End Review</h2>
+    <form id="semesterReview" class="actions"><label for="reviewSemester">Semester</label><select id="reviewSemester"></select>
+    <button type="submit" class="primary">Generate Suggested Policy Updates</button></form>
+    <p id="reviewStatus" role="status" aria-live="polite"></p><div id="reviewDownload"></div>
+  </section>
+  {% endif %}
+</section>
+{% endif %}
 {% if page == "assistant" %}
 <section aria-label="AI Assistant">
 <div class="row"><h1>AI Assistant</h1><button type="button" id="newReply" hidden>New Conversation</button></div>
@@ -70,8 +86,9 @@
 </main>
 <dialog id="preview"><div class="row"><h2 id="dialogTitle"></h2><form method="dialog"><button>Close</button></form></div><div id="dialogBody"></div></dialog>
 <div id="feedback" role="status"></div>
-<script defer src="{{ url_for('static', filename='email_threads.js', v='4') }}"></script>
-<script defer src="{{ url_for('static', filename='script.js', v='restore-sent-status-2') }}"></script>
-{% if page == "assistant" %}<script defer src="{{ url_for('static', filename='assistant.js', v='reply-2') }}"></script>{% endif %}
+<script defer src="{{ url_for('static', filename='email_threads.js', v='v1-release') }}"></script>
+<script defer src="{{ url_for('static', filename='script.js', v='batch-upload-1') }}"></script>
+{% if page == "assistant" %}<script defer src="{{ url_for('static', filename='assistant.js', v='v1-release') }}"></script>{% endif %}
+{% if page == 'policy' %}<script defer src="{{ url_for('static', filename='policy_center.js', v='scope-freeze-1') }}"></script>{% endif %}
 </body>
 </html>

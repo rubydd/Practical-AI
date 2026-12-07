@@ -1,14 +1,16 @@
 """Policy-grounded local case analysis with optional anonymized model prioritization."""
+from datetime import date
 import json
 import os
 import re
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from urllib.parse import urlsplit
 from zipfile import BadZipFile
 from xml.etree.ElementTree import ParseError
 
 from .policy_ingestion import load_index
+from .thread_context import focused_text, evidence_state
 from .rag import THRESHOLD, WITHDRAWAL, references, search
 
 SIGNALS = {
@@ -45,6 +47,7 @@ DESCRIPTIONS = {
 }
 ACTIONS = {
     "session": "Confirm the session number and attendance date for the record under review.",
+    "alternate_session": "Clarify whether the student means the session in the original notice or a different class.",
     "attendance": "Check the original attendance evidence with the instructor or Program Office before deciding whether a correction is warranted.",
     "approval": "Verify any claimed approval or advance notice with the instructor and Program Office.",
     "support": "Review any supporting documents and confirm what was received before making a decision.",
@@ -54,6 +57,7 @@ ACTIONS = {
 }
 QUESTION = {
     "session": "Could you confirm the session number and date you are referring to?",
+    "alternate_session": "Are you referring to the session in our original notice or a different class?",
     "attendance": "Please share any information that would help us verify your attendance for that session.",
     "approval": "If you received approval or gave advance notice, please share the original correspondence.",
     "support": "If supporting documents were not already provided, please share them with the Program Office.",
@@ -78,13 +82,25 @@ def evidence_for(index, text, tags, count):
 
 def model_priority(tags, count, conflict, options, thread_signals=None):
     """Use a model only to prioritize vetted actions from anonymous, bounded signals."""
-    endpoint = os.environ.get("ATTENDANCE_LLM_ENDPOINT")
-    key = os.environ.get("ATTENDANCE_LLM_API_KEY")
-    model = os.environ.get("ATTENDANCE_LLM_MODEL")
+    endpoint = os.environ.get("ATTENDANCE_LLM_ENDPOINT", "").strip()
+    key = os.environ.get("ATTENDANCE_LLM_API_KEY", "").strip()
+    model = os.environ.get("ATTENDANCE_LLM_MODEL", "").strip()
+
+    def unavailable(reason):
+        return None, reason + " Local policy analysis is shown."
+
     if not any((endpoint, key, model)):
         return None, None
-    if not all((endpoint, key, model)) or not endpoint.startswith("https://"):
-        return None, "Model configuration is incomplete. Local policy analysis is shown."
+    if not all((endpoint, key, model)):
+        return unavailable("Model configuration is incomplete. Set the endpoint, model, and API key before starting Flask.")
+    try:
+        url = urlsplit(endpoint)
+        host = url.hostname
+    except ValueError:
+        return unavailable("The model endpoint is not a valid HTTPS URL.")
+    if url.scheme != "https" or not host or url.username or url.password:
+        return unavailable("The model endpoint must be an HTTPS URL without embedded credentials.")
+
     facts = {"topics": sorted(tags), "recorded_absence_count": count, "conflicting_marks": conflict,
              "allowed_actions": {name: ACTIONS[name] for name in options}}
     if thread_signals:
@@ -93,21 +109,40 @@ def model_priority(tags, count, conflict, options, thread_signals=None):
         {"role": "system", "content": "Prioritize the single best immediate review step. Return only one allowed action key. Do not decide outcomes, approve requests, or infer new policy."},
         {"role": "user", "content": json.dumps(facts)},
     ]}
-    url = urlsplit(endpoint)
     headers = {"Content-Type": "application/json"}
-    if url.hostname == "hkust.azure-api.net" and url.path.startswith("/hkust-genai/"):
+    if host == "hkust.azure-api.net" and url.path.startswith("/hkust-genai/"):
         headers["api-key"] = key
     else:
         headers["Authorization"] = f"Bearer {key}"
     request = Request(endpoint, json.dumps(data).encode("utf-8"), headers=headers, method="POST")
     try:
-        with urlopen(request, timeout=8) as response:
+        with urlopen(request, timeout=15) as response:
             choice = json.load(response)["choices"][0]["message"]["content"].strip()
+        choice = re.sub(r"^```(?:text|json)?\s*|\s*```$", "", choice, flags=re.I).strip("\"' ")
         if choice in options:
             return choice, None
-    except (OSError, URLError, ValueError, KeyError, IndexError, TypeError, AttributeError):
-        pass
-    return None, "Model prioritization was unavailable. Local policy analysis is shown."
+        return unavailable("The model replied, but did not return a valid review action.")
+    except HTTPError as error:
+        reasons = {
+            400: "Check that the model name and request format are supported.",
+            401: "Check that the API key belongs to this service and is still valid.",
+            402: "Check your API credit or billing balance.",
+            403: "Check that your subscription has access to this API and model.",
+            404: "Check the full chat-completions endpoint and model name.",
+            429: "The service is limiting requests. Check your usage and try again.",
+        }
+        explanation = reasons.get(error.code, "The model service rejected the request. Try again or check the provider.")
+        return unavailable(f"Model API returned HTTP {error.code}. {explanation}")
+    except TimeoutError:
+        return unavailable("The model request timed out.")
+    except URLError as error:
+        if isinstance(error.reason, TimeoutError):
+            return unavailable("The model request timed out.")
+        return unavailable("Flask could not connect to the model endpoint. Check the network and endpoint.")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return unavailable("The model service returned an unrecognized response format.")
+    except OSError:
+        return unavailable("The connection to the model service was interrupted.")
 
 
 def analyze_case(context, messages, *, direct_reply=False, history=()):
@@ -119,18 +154,11 @@ def analyze_case(context, messages, *, direct_reply=False, history=()):
     current_tags = signals(current)
     inbound = [entry["text"] for entry in history if entry["direction"] == "incoming"]
     outbound = [entry["text"] for entry in history if entry["direction"] == "outgoing"]
-    inherited = signals(earlier)
     is_email = turn["kind"] == "email"
-    # A brief follow-up can depend on the previous student message, but an earlier
-    # office notice cannot establish what the student is currently claiming.
     prior_inbound = signals(inbound[-1]) if inbound else set()
-    contextual = bool(re.search(r"\b(?:follow.up|update|as mentioned|as requested|same|attached|here it is)\b", current, re.I))
-    use_prior_topic = contextual and not (current_tags - {"evidence", "approval"})
-    tags = (current_tags | (prior_inbound if use_prior_topic else set())) if is_email else current_tags | inherited
-    focus = tags if use_prior_topic else current_tags or tags
-    query = current + ("\n" + inbound[-1] if inbound and contextual else "")
-    if not is_email:
-        query += "\n" + earlier
+    query = focused_text(messages, history, signals)
+    tags = signals(query)
+    focus = tags
     follow_up = not is_email
     draft_requested = direct_reply or is_email or bool(re.search(r"draft|reply|respond|response|shorter|rewrite|polite", current, re.I))
     try:
@@ -202,8 +230,22 @@ def analyze_case(context, messages, *, direct_reply=False, history=()):
         options.append("notification")
     if {"warning", "threshold"} & focus:
         options.append("course_policy")
-    prior_session = contextual and outbound and re.search(r"\bsession\s*\d+\b", outbound[-1], re.I)
-    if is_email and not prior_session and not re.search(r"\b(?:session\s*\d+|\d{1,4}[-/]\d{1,2}[-/]\d{1,4})\b", current, re.I):
+    selected_notice = context.get("current_notice") or {}
+    prior_session = next((match[0] for text in reversed(outbound)
+                          if (match := re.findall(r"\bsession\s*#?(\d+)\b", text, re.I))), None)
+    known_session = str(selected_notice["session"]) if selected_notice.get("session") else prior_session
+    mentioned = set(re.findall(r"\bsession\s*#?(\d+)\b", current, re.I))
+    dates = set(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", current))
+    alternate = (
+        re.search(r"\b(?:another|different|other)\s+(?:class|session|date)\b", current, re.I)
+        or (known_session and mentioned - {known_session})
+        or (selected_notice.get("date") and dates - {selected_notice["date"]})
+    )
+    if alternate:
+        options.insert(0, "alternate_session")
+    elif is_email and not known_session and not mentioned and not re.search(
+        r"\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b", current
+    ):
         options.append("session")
     if not options:
         options.append("manual")
@@ -214,7 +256,7 @@ def analyze_case(context, messages, *, direct_reply=False, history=()):
     priority, model_notice = model_priority(
         focus, context["absences"], bool(context["conflicting_sessions"]), options, thread_signals
     ) if refs and not unsupported else (None, None)
-    if priority:
+    if priority and not alternate:
         options = [priority] + [option for option in options if option != priority]
 
     review_reasons = []
@@ -240,6 +282,7 @@ def analyze_case(context, messages, *, direct_reply=False, history=()):
     if follow_up:
         summary = " ".join(facts)
     subject = body = None
+    used_topics = set()
     if unsupported:
         return {
             "mode": "guidance", "summary": "The policy does not clearly resolve this request. Review the case before writing a reply.",
@@ -255,13 +298,17 @@ def analyze_case(context, messages, *, direct_reply=False, history=()):
         }
     if draft_requested:
         requests = [QUESTION[option] for option in options[:2]]
-        if outbound and re.search(r"\b(?:attach(?:ed|ment)?|enclosed|provided)\b", current, re.I):
+        if evidence_state(query) == "reported_provided":
             requests = [text for text in requests if text != QUESTION["support"]]
         if re.search(r"shorter|brief|concise", current, re.I):
             requests = requests[:1]
         course = context["course"]
         subject = f"{course} attendance follow-up" if course else "Attendance follow-up"
         enquiry = f"your attendance enquiry for {course}" if course else "your attendance enquiry"
+        if selected_notice.get("session") and not alternate:
+            enquiry += f", Session {selected_notice['session']}"
+            if selected_notice.get("date"):
+                enquiry += " on " + date.fromisoformat(selected_notice["date"]).strftime("%d %B %Y").lstrip("0")
         paragraphs = [f"Dear {context['name']},", "Thank you for contacting the MSBA Program Office. "
                       f"We will review {enquiry}."]
         if "medical" in focus and "supporting documents are required" in notice:
@@ -269,15 +316,21 @@ def analyze_case(context, messages, *, direct_reply=False, history=()):
             if direct_reply and ordinary_sick and "remove_absence" in tags and "normal sick leave" in notice and "will not be granted" in notice:
                 wording += " If your absence falls under normal sick leave, the policy does not grant an exemption from the absence record."
             paragraphs.append(wording + " We will review the information you provide.")
+            used_topics.add("notice")
         elif "section" in focus and "is not allowed" in clauses.get("unregistered", "").casefold():
             paragraphs.append("The MSBA policy prohibits attending an unregistered section. We will verify your section and any prior approval before responding to your request.")
+            used_topics.add("unregistered")
         elif {"warning", "threshold"} & focus and threshold_ok:
             limit, sessions = next(iter(thresholds))
             paragraphs.append(f"The program policy gives a threshold of more than {limit} absences out of {sessions} sessions. We will check how that rule applies to your course.")
+            used_topics.add("withdrawal")
         elif "late" in focus:
             late = re.search(r"more than (\d+) minutes", clauses.get("late", ""), re.I)
             if late:
                 paragraphs.append(f"The MSBA policy counts arrival more than {late[1]} minutes late as an absence. We will check the timing for the session in question.")
+                used_topics.add("late")
+        if evidence_state(query) == "reported_provided":
+            paragraphs.append("Thank you for indicating that supporting information has been provided. We will check what has been received.")
         paragraphs.extend(requests)
         paragraphs.append("Best regards,\nMSBA Program Office")
         body = "\n\n".join(paragraphs)
@@ -285,6 +338,8 @@ def analyze_case(context, messages, *, direct_reply=False, history=()):
         "mode": "conversation" if follow_up else "case", "summary": summary, "claims": claims,
         "policy_notes": facts, "policy_references": refs, "recommended_actions": [ACTIONS[key] for key in options],
         "subject": subject, "body": body, "manual_review": bool(review_reasons),
+        "draft_sources": {"official_locators":[ref["locator"] for ref in refs if ref.get("topic") in used_topics],
+                          "operational_rule_ids":[], "learned_case_ids":[], "requires_staff_review":bool(review_reasons)},
         "review_reason": " ".join(review_reasons) or None, "model_used": priority is not None,
         "model_notice": model_notice,
     }

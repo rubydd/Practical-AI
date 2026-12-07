@@ -1,4 +1,4 @@
-# Attendance OS · Phase 2
+# Attendance OS · Frozen MVP
 
 Local Flask application for attendance across registered MSBA courses and semesters.
 
@@ -21,34 +21,91 @@ The supported layout is the supplied school-format workbook. Each section sheet 
 
 ## Use the application
 
-1. On **Home**, drop or browse for one school-format `.xlsx` export for a single session and section. The processing panel displays actual results after the workbook has been saved.
+1. On **Home**, drop or browse for one or more school-format `.xlsx` exports, each for a single session and section. The processing panel displays actual results after the workbook has been saved.
 2. Open **Database**, then expand the semester and course. Expand **Master File** to browse attendance by section, or expand **Session Records** to choose a session and view its section uploads. **Download Master File** returns the current Excel workbook. The other download controls return attendance CSVs and the original Excel files.
-3. On **Home**, upload attendance or select **Load Saved Email Tasks**. **Ready-to-Send Emails** shows policy-grounded drafts with addresses from the master roster. Open **View Email** to read the draft and use **AI-Assisted Response**, then use **Open in Mail App** or copy the text to send manually. **Needs Review** shows cases without a supported draft or recipient. If policy data is unavailable, restore the policy, rebuild its index as described in `POLICY_RAG.md`, and use **Refresh Email Tasks**. **Mark as Sent** and **Undo** save status in the current browser. Already-sent records keep their original details after an upload is replaced. Use the same browser profile and local URL to see that history. At semester end, expand **Student Email History**, select a semester, and choose **Clear Semester History**. Confirming removes its completed email details from this browser. The app keeps the sent flags to prevent duplicate reminders.
+3. On **Home**, upload attendance or select **Load Saved Email Tasks**. **Ready-to-Send Emails** shows policy-grounded drafts with addresses from the master roster. Open **View Email** to read the draft and use **AI-Assisted Response**, then use **Open in Mail App** or copy the text to send manually. **Policy Exceptions — No Draft Available** shows cases without a supported draft. Missing recipient information does not block manual sending. If policy data is unavailable, restore the policy, rebuild its index as described in `POLICY_RAG.md`, and use **Refresh Email Tasks**. **Mark as Sent** and **Undo** save status in the current browser. Already-sent records keep their original details after an upload is replaced. Use the same browser profile and local URL to see that history. At semester end, expand **Student Email History**, select a semester, and choose **Clear Semester History**. Confirming removes its completed email details from this browser. The app keeps the sent flags to prevent duplicate reminders.
 
 ## Student email conversations
 
 On **Home**, expand **Student Email History** and search by name or student ID. Pick **Open Conversation**. **AI-Assisted Response** is also available directly in the initial email preview.
 
-Paste the latest student reply and choose **Generate Reply**. The assistant uses the official policy and the recorded thread for this student, course, and semester. If the policy does not resolve the case, it shows what to verify and how to structure a staff-written response.
+Paste the latest student reply and choose **Generate Reply**. The assistant opens an editable draft based on the available policy and recorded conversation. If the policy does not resolve the case, the draft acknowledges the request and leaves the decision to staff.
 
-Review and edit an eligible draft, then copy it or open it in the mail app. Send it yourself, then choose **Mark Reply as Sent** to add it to the conversation. Use **Record an Email You Sent** for any prior messages you sent outside the app. The initial attendance notice is added when you mark it sent in the queue. The app has no mailbox connection.
+Review and edit the text, then choose **Save Edited Reply** to keep it in the conversation without marking it sent. To send it, copy the text or open it in your mail app, send it manually, and select **Mark Reply as Sent**. Use **Record an Email You Sent** for prior messages from outside the app.
 
-**Total Emails** adds **To Send** (ready drafts) and **Sent** (recorded notices and replies retained in this browser). The history heading counts students. If a draft was marked as sent by mistake, select **Review Sent Status** and restore the affected draft. This also works after its visible history has been cleared. Thread history stays in the current browser. **Clear Semester History** removes the correspondence for the selected semester while keeping the sent flags that prevent duplicate reminders. The optional LLM configuration in `.env.example` sends only derived topic labels and anonymous case signals. It does not receive the pasted email text, student identity, or full thread.
+**Total Emails** adds **To Send** and **Sent**. Saved drafts do not count as sent. If a notice was marked sent by mistake, use **Review Sent Status** to restore it. Thread history stays in the current browser. **Clear Semester History** removes the correspondence for the selected semester while keeping the sent flags that prevent duplicate reminders. The optional LLM configuration in `.env.example` sends only derived topic labels and anonymous case signals. It does not receive the pasted email text, student identity, or full thread.
+
+### Policy and email drafts
+
+The Policy Center and reusable guidance controls are hidden by default. Saving an edited email records it in the browser conversation. The assistant still uses locally installed policy documents and conversation history to draft editable replies for staff review.
 
 ### HKUST GenAI API
 
 Subscribe to **HKUST GenAI** in the [HKUST API Developer Portal](https://hkust.developer.azure-api.net/). Export the settings in `.env.example` in the terminal that starts Flask. The app sends the key in the `api-key` header for HKUST's standard endpoint. The current model list is in the [HKUST ITSO documentation](https://itso.hkust.edu.hk/services/general-it-services/generative-ai-tools/hkust-genai-api-service/supported-models). A draft shows **LLM assisted** when the service successfully prioritizes an action.
 
+To test the connection with synthetic input, run this in the terminal where you configured the key:
+
+```sh
+python3 -c 'from services.case_assistant import model_priority; action, notice = model_priority({"medical"}, None, False, ["support", "manual"]); print("LLM connected" if action else (notice or "LLM is not configured"))'
+```
+
 ## Excel inputs and storage
 
-The supplied `ISOM5460_Master.xlsx` is the reference and initial master. The active master is `data/semesters/2026-27_Fall-1_MSBA/ISOM5460/ISOM5460_Master.xlsx`. The unchanged reference in `data/excel_templates/master.xlsx` is used only to initialize missing storage. Originals are stored beneath the course in `sessions/Session_NN/Ln/YYYY-MM-DD/`, using the attendance date and original filename. Back up the whole course folder. These workbooks contain student information, so keep them local.
+The supplied `ISOM5460_Master.xlsx` is the reference and initial master. The active master is `data/semesters/2026-27_Fall-1_MSBA/ISOM5460/ISOM5460_Master.xlsx`. The unchanged reference in `data/excel_templates/master.xlsx` is used only to initialize missing storage. Originals are stored beneath the course in `sessions/Session_NN/Ln/YYYY-MM-DD/`, using the attendance date and original filename. Back up the whole course folder. These workbooks contain student information and stay local. On a fresh GitHub checkout, register your course master under **Database → Add a Course** and install the local policy documents using `POLICY_RAG.md`.
 
-Use a complete school `.xlsx` export with the **Attendance Raw Data** sheet. The supplied blank-ID reader template is rejected. The reference master already contains the sample import. Its logged SHA-256 matches the available `CardReader_Mock.xlsx`, so uploading it displays **Already Processed**. Its archived original is included. Each Event Group must identify a semester and match a registered course.
+Use a complete school `.xlsx` export with the **Attendance Raw Data** sheet. The supplied blank-ID reader template is rejected. The reference master already contains the sample import. Its logged SHA-256 matches the available `CardReader_Mock.xlsx`, so uploading it displays **Already Processed**. The original is available in the local data bundle. Each Event Group must identify a semester and match a registered course.
 
 The update module adapts the team's `attendance_fill.py`. It keeps section selection, Student ID matching, the G–M session mapping, and the row-level count of N marks in column N. It derives the attendance date from Event Start At (day/month/year or a native Excel timestamp) and cross-checks every check-in date. A blank check-in counts as absent. Pending or unspecified statuses are reported as warnings. An explicit Present/Absent contradiction stops the import. Additional sessions require the students to already be on the approved section roster. The app rejects unknown IDs and conflicts with existing dates or marks.
 
-The existing import-log worksheet and its columns are preserved. Uploading another file for the same course, session, and section requires confirmation. The old original is kept on disk, and the active import row and attendance marks are replaced after confirmation. Marks from the old file that are absent from the replacement are cleared for that session. The same filename in a different session is a separate upload. Identical files are recognized by hash, and an Event ID already registered for another session or section is rejected. A replacement does not requeue an already-sent email for the same Student ID and session. Workbook updates are written atomically and existing formulas are preserved.
+The existing import-log worksheet and its columns are preserved. Uploading another file for the same course, session, and section requires confirmation. The old original is kept on disk, and the active import row and attendance marks are replaced after confirmation. Marks from the old file that are absent from the replacement are cleared for that session. The same filename in a different session is a separate upload. Identical files are recognized by hash, and a reused source Event ID in a different session or section is a non-blocking warning. Internal identity is semester + course + section + session. A replacement does not requeue an already-sent email for the same Student ID and session. Workbook updates are written atomically and existing formulas are preserved.
 
 The school workbook layout supports sections L1–L3 and seven template sessions. Cross-section attendance, legacy `.xls` exports, and automatic email delivery are outside this phase.
 
 On first access, Flask moves a legacy `data/master.xlsx` to the course directory and migrates originals matched by hash to the import register. Unregistered originals stay in their legacy folder for recovery. If two different active masters are found, Flask stops migration and reports a conflict so neither workbook is lost. Session CSV exports are saved beside the section folders.
+
+## Future Development
+
+The following features are outside the active MVP. Previously implemented experimental learning and review features are preserved but disabled by default; the formal approval and exception workflows remain future work.
+
+- Human-in-the-loop continuous learning and automatic knowledge extraction.
+- Dynamic RAG knowledge base updates and incremental case embeddings.
+- Historical case retrieval and institutional knowledge accumulation.
+- Semester-end policy gap analysis and suggested policy amendments.
+- Formal policy approval workflow.
+- Program-approved attendance exceptions and section transfers.
+
+For future development only, set `ATTENDANCE_CONTINUOUS_LEARNING=1` before starting Flask (or pass `continuous_learning=True` to `create_app` in isolated tests). Restart to apply. This enables the experimental Policy Center and reusable guidance controls. Existing registers, case indexes, historical reports and code remain intact. Static document indexing remains active; no case migration or indexing runs with the flag off.
+
+<details><summary>Archived implementation notes for future development</summary>
+
+### Policy Center and human feedback
+
+**Policy Center** displays the unchanged approved Word policy, the separate pending operational guidance, and anonymized cases. The Policy Center shows official citations, OP rule IDs, and gaps. An internal proposed rule does not authorize a student exemption.
+
+After saving an edited reply, choose **Keep Email Only** or **Review for Reuse**. Enter the anonymized inquiry and choose whether the result can be reused or saved only as a historical case. Select **Extract Knowledge**, review the editable entry and its conditions, then select **Confirm & Save Knowledge**. The draft extraction uses model-assisted categorization when configured and local rules otherwise. A case-only entry is retained for reporting. Confirmed reusable entries are searchable in the same course and semester. Edit or archive them in Policy Center.
+
+The authoritative case register is `data/policies/learned/learned_knowledge.jsonl`. Excel registers are exported in `data/policies/learned/` and `data/policies/cases/`. One versioned vector entry is added per confirmed reusable case. HKUST vectors are optional and use fixed anonymous topic labels for case queries. Local lexical retrieval works offline. Earlier saved staff guidance migrates into Level 3 on first use. Official and operational Word documents stay in their separate folders and the registry records their approval status.
+
+At semester end, select a semester in Policy Center and generate **Suggested Policy Updates**. The downloadable Word draft compares all source sections with saved cases and recorded draft reuse. It does not publish or approve any proposed changes.
+
+
+</details>
+
+- Official Program Event registration and advance alternative session arrangements.
+- Program-approved attendance exemptions and student reassignment between sections.
+- Alternative attendance verification and record adjustments with audit trails.
+- Formal policy approval workflow and a version management interface.
+
+## Current MVP implementation notes
+
+### Operational follow-up draft update
+The email reply endpoint retrieves operational rules using the current inquiry and relevant prior inbound correspondence. The editable draft now expresses the applicable v0.1 operational treatment, with rule IDs and staff-review status shown in the UI. Historical learned cases are excluded from responses in the default frozen MVP. Draft wording is rule-based, not a new LLM integration, and changes to policy wording require review of the rule renderer. No automatic attendance correction or email sending is introduced.
+
+Focused regression checks: `python -m unittest discover -s tests -p 'test_followup.py' -v`. Full application tests require the dependencies in requirements.txt.
+
+### Attendance timestamp validation
+The default is DD/MM/YYYY. Native Excel datetimes and ISO timestamps remain supported. If the default interpretation is invalid or outside the broad semester calendar and MM/DD/YYYY is plausible, the upload asks for explicit confirmation before importing. Fall is provisionally checked against August–December; other terms use the broad academic year, not an official course timetable. If both interpretations are plausible, the default remains in effect. Archived originals use the recorded date to recover the original interpretation. No original workbook is rewritten.
+
+
+### Offline evaluation
+Historical learning evaluations exercise the preserved experimental services, not enabled MVP features. See `evaluations/SCOPE_FREEZE.md` for current validation. See `evaluations/REPORT.md` and `evaluations/README.md` for reproducible evaluation, limitations, and policy gaps. The evaluated draft engine uses local rules; optional model assistance is not required and is not tested in the offline evaluation.

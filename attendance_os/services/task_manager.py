@@ -14,6 +14,9 @@ def with_policy_draft(task):
     )
     # Workbook columns describe the record layout, not the confirmed course length.
     result = generate_email(attendance, task["name"], task["studentId"], task["email"])
+    if task.get("attendance_conflicts"):
+        result.update(action="manual_review", subject=None, body=None, notification_type=None,
+                      review_reason=task.get("data_review_reason") or "Conflicting course-section attendance records require verification before sending.")
     fields = ("action", "notification_type", "subject", "body", "policy_references",
               "policy_interpretation", "review_reason")
     return {**task, "policy": {field: result[field] for field in fields}}
