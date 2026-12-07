@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Attendance OS · HKUST MSBA</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='attendance-text-3') }}">
+
+</head>
+<body>
+<header><div class="bar"><div class="brand">Attendance OS<small>HKUST MSBA Program Office</small></div><nav aria-label="Main navigation"><a href="/" {% if page == "home" %}aria-current="page"{% endif %}>Home</a><a href="/database" {% if page == "database" %}aria-current="page"{% endif %}>Database</a></nav></div></header>
+<main data-page="{{ page }}">
+<section id="home" aria-label="Home" {% if page != "home" %}hidden{% endif %}>
+<div class="drop card" id="drop"><div><h1>Upload Card Reader File</h1><p class="muted">Drop one .xlsx file for one session and section.</p></div><button class="primary" id="browse">Browse Files</button><input hidden type="file" id="file" accept=".xlsx"></div>
+<p id="processing" role="status" aria-live="polite"></p>
+<section id="result" class="block card panel" hidden aria-label="File processing result"></section>
+<div id="emailQueue" hidden>
+<section class="block metrics" id="metrics" aria-label="Email task summary"></section>
+<section class="block"><h2>Ready-to-Send Emails</h2><div id="ready" class="list" aria-live="polite"></div></section>
+<details id="completed" class="block"><summary id="completedLabel">Completed Emails</summary><div class="content"><div id="completedHistoryActions" class="actions" hidden>
+<label for="completedSemester">Semester</label>
+<select id="completedSemester"></select>
+<button type="button" id="clearCompletedHistory">Clear Completed History</button>
+</div><div id="completedList"></div></div></details>
+</div>
+</section>
+<section id="database" aria-label="Database" {% if page != "database" %}hidden{% endif %}>
+<h1>Database</h1>
+<div class="drop card block" id="masterDrop">
+  <div><h2>Add a Course</h2><p class="muted">Drop the course Master Excel file here.</p></div>
+  <button class="primary" id="masterBrowse">Browse Master Files</button>
+  <input hidden type="file" id="masterFile" accept=".xlsx">
+</div>
+<form class="block" id="semesterForm" hidden>
+  <label for="masterSemester">Semester</label>
+  <input id="masterSemester" required placeholder="2027-28 Spring (MSBA)">
+  <button type="submit">Add Course</button>
+</form>
+<p id="masterStatus" role="status" aria-live="polite"></p>
+<div id="records" class="block" aria-live="polite"></div>
+</section>
+</main>
+<dialog id="preview"><div class="row"><h2 id="dialogTitle"></h2><form method="dialog"><button>Close</button></form></div><div id="dialogBody"></div></dialog>
+<div id="feedback" role="status"></div>
+<script defer src="{{ url_for('static', filename='script.js', v='clear-completed-1') }}"></script>
+</body>
+</html>

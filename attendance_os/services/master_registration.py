@@ -1,0 +1,108 @@
+"""Validate and register an uploaded school-format master workbook."""
+import re
+from datetime import date
+from io import BytesIO
+
+from openpyxl import load_workbook
+
+from .attendance import SECTIONS, class_col_letters, course_attendance, section_sheets
+from .database import FIELDS, REGISTER, atomic_write, records
+from .parser import COURSE_PATTERN, norm_id, normalize_semester, semester_labels
+
+
+class SemesterRequired(ValueError):
+    pass
+
+
+def register_master(content, filename, supplied_semester, store_for):
+    try:
+        book = load_workbook(BytesIO(content))
+    except Exception as error:
+        raise ValueError("Choose a readable Master Excel workbook (.xlsx).") from error
+
+    try:
+        headers = [filename, book.properties.title or "", book.properties.subject or ""]
+        section_headers = []
+        for sheet in book:
+            if sheet.title == REGISTER or sheet["B8"].value != "Student ID":
+                continue
+            section_headers.extend([sheet.title, str(sheet["A3"].value or "")])
+            headers.extend(str(value or "") for row in sheet.iter_rows(
+                max_row=7, max_col=14, values_only=True
+            ) for value in row)
+        course_pattern = rf"(?<![A-Z0-9])({COURSE_PATTERN})(?![A-Z0-9])"
+        courses = {re.sub(r"\s+", "", match).upper()
+                   for header in section_headers for match in re.findall(course_pattern, header, re.I)}
+        if not courses:
+            courses = {re.sub(r"\s+", "", match).upper()
+                       for match in re.findall(course_pattern, filename, re.I)}
+        if len(courses) != 1:
+            raise ValueError("The master must identify one course code in its worksheet names, course header, or filename.")
+        course = courses.pop()
+        semesters = {label for header in headers for label in semester_labels(header)}
+        if len(semesters) > 1:
+            raise ValueError("The master identifies multiple semesters. Check its filename and headers.")
+        semester = next(iter(semesters), None)
+        if supplied_semester:
+            entered = normalize_semester(supplied_semester)
+            if semester and entered != semester:
+                raise ValueError(f"The workbook identifies {semester}. The entered semester does not match.")
+            semester = entered
+        if not semester:
+            raise SemesterRequired(f"Enter the semester for {course}. It could not be read from the workbook.")
+
+        sheets = section_sheets(book, course)
+        if not sheets:
+            raise ValueError("The master needs at least one L1, L2, or L3 roster sheet with Student ID in B8.")
+        letters = class_col_letters()
+        for section, sheet in sheets.items():
+            if [sheet[f"{letter}5"].value for letter in letters] != [f"Class {n}" for n in range(1, 8)]:
+                raise ValueError(f"{section} must have Class 1–7 headers in G5–M5.")
+            if str(sheet["N4"].value or "").strip().casefold() != "number of absences":
+                raise ValueError(f"{section} must have Number of Absences in N4.")
+            ids = set()
+            for row in sheet.iter_rows(min_row=9, max_col=5, values_only=True):
+                sid = norm_id(row[1])
+                if not sid and row[2]:
+                    raise ValueError(f"{section} has a student row without a Student ID.")
+                if sid:
+                    if sid in ids:
+                        raise ValueError(f"{section} contains a duplicate Student ID.")
+                    ids.add(sid)
+        students = course_attendance(book, course)
+        if not students:
+            raise ValueError("The master has no student roster. Add the student IDs before registering it.")
+
+        has_register = REGISTER in book
+        if has_register:
+            register = book[REGISTER]
+            header = tuple(cell.value for cell in register[1])
+            if header != FIELDS:
+                raise ValueError("The existing import log does not match the supported schema.")
+            slots = set()
+            for item in records(book):
+                slot = (item["session"], item["section"])
+                if (item["course"] != course or slot in slots or item["section"] not in sheets
+                    or item["session"] not in range(1, 8)
+                    or not re.fullmatch(r"[a-f0-9]{64}", str(item["id"]))):
+                    raise ValueError("The existing import log contains an invalid or duplicate import.")
+                if not isinstance(item["date"], str):
+                    raise ValueError("The import log needs attendance dates in YYYY-MM-DD format.")
+                date.fromisoformat(item["date"])
+                slots.add(slot)
+        else:
+            register = book.create_sheet(REGISTER)
+            register.sheet_state = "hidden"
+            register.append(FIELDS)
+
+        store = store_for(semester, course)
+        with store.lock:
+            if store.master.exists() or (store.template and store.legacy_master.exists()):
+                raise FileExistsError(f"{course} already has a master for {semester}.")
+            store.course_dir.mkdir(parents=True, exist_ok=True)
+            writer = (lambda path: path.write_bytes(content)) if has_register else book.save
+            atomic_write(store.master, writer)
+        return {"semester": semester, "course": course, "students": len(students),
+                "sections": [section for section in SECTIONS if section in sheets]}
+    finally:
+        book.close()
