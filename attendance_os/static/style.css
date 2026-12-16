@@ -31,3 +31,5 @@ nav a{font:inherit;font-weight:600;color:var(--blue);border:1px solid var(--line
 .policy-form>label{display:block;margin-bottom:8px}
 .policy-form textarea{display:block;width:100%;font:inherit;padding:6px;border:1px solid var(--line);border-radius:5px}
 .policy-form label input[type=checkbox]{display:inline;width:auto}
+
+#semesterForm select,#semesterForm input{max-width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:6px;font:inherit;color:inherit;background:white}

@@ -1,8 +1,10 @@
 import csv
+from datetime import datetime
 from io import BytesIO, StringIO
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
+from zoneinfo import ZoneInfo
 import re
 import os
 
@@ -17,8 +19,8 @@ from services.learned_knowledge import CATEGORIES, LearnedKnowledge, clean_field
 from services.policy_library import PolicyLibrary
 from services.policy_review import generate_review, report_path
 from services.database import AttendanceStore, ReplacementRequired, atomic_write, semester_folder
-from services.master_registration import SemesterRequired, register_master
-from services.parser import COURSE, SEMESTER, normalize_semester, read_card_reader, DateFormatConfirmation
+from services.master_registration import MasterExists, SemesterRequired, register_master
+from services.parser import COURSE, SEMESTER, normalize_semester, read_card_reader, DateFormatConfirmation, semester_options
 from services.task_manager import with_policy_draft
 
 ROOT = Path(__file__).resolve().parent
@@ -102,7 +104,8 @@ def create_app(data_dir=None, *, continuous_learning=None):
 
     @app.get("/database")
     def database():
-        return render_template("database.html", page="database")
+        today = datetime.now(ZoneInfo("Asia/Hong_Kong")).date()
+        return render_template("database.html", page="database", semesters=semester_options(today))
 
     @app.get("/assistant")
     def assistant():
@@ -336,14 +339,29 @@ def create_app(data_dir=None, *, continuous_learning=None):
     def add_master():
         try:
             name, content = uploaded_workbook()
-            result = register_master(content, name, request.form.get("semester"), store_for)
+            result = register_master(content, name, request.form.get("semester"), store_for,
+                                     request.form.get("replace_revision"), request.form.get("target_course"))
         except SemesterRequired as error:
             return jsonify(error=str(error), semester_required=True), 422
-        except FileExistsError as error:
-            return jsonify(error=str(error)), 409
+        except MasterExists as conflict:
+            return jsonify(replacement={
+                "course": conflict.course, "semester": conflict.semester, "revision": conflict.revision,
+            }), 409
         except ValueError as error:
             return jsonify(error=str(error)), 400
         return jsonify(result=result), 201
+
+    @app.delete("/api/masters")
+    def remove_master():
+        if not request.args.get("semester") or not request.args.get("course"):
+            abort(400)
+        store = requested_store()
+        with store.lock:
+            if not store.has_master_source():
+                abort(404)
+            store._ensure_master()
+            store.archive_course()
+        return jsonify(course=store.course, semester=store.semester)
 
     @app.post("/api/upload")
     def upload():

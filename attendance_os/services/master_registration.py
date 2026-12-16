@@ -1,6 +1,9 @@
 """Validate and register an uploaded school-format master workbook."""
 import re
 from datetime import date
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from io import BytesIO
 
 from openpyxl import load_workbook
@@ -14,7 +17,14 @@ class SemesterRequired(ValueError):
     pass
 
 
-def register_master(content, filename, supplied_semester, store_for):
+class MasterExists(Exception):
+    def __init__(self, store, revision):
+        self.course = store.course
+        self.semester = store.semester
+        self.revision = revision
+
+
+def register_master(content, filename, supplied_semester, store_for, replace_revision=None, target_course=None):
     try:
         book = load_workbook(BytesIO(content))
     except Exception as error:
@@ -39,6 +49,8 @@ def register_master(content, filename, supplied_semester, store_for):
         if len(courses) != 1:
             raise ValueError("The master must identify one course code in its worksheet names, course header, or filename.")
         course = courses.pop()
+        if target_course and course != target_course:
+            raise ValueError(f"Choose a master for {target_course}. This workbook identifies {course}.")
         semesters = {label for header in headers for label in semester_labels(header)}
         if len(semesters) > 1:
             raise ValueError("The master identifies multiple semesters. Check its filename and headers.")
@@ -97,12 +109,31 @@ def register_master(content, filename, supplied_semester, store_for):
 
         store = store_for(semester, course)
         with store.lock:
-            if store.master.exists() or (store.template and store.legacy_master.exists()):
-                raise FileExistsError(f"{course} already has a master for {semester}.")
-            store.course_dir.mkdir(parents=True, exist_ok=True)
+            replacing = store.has_master_source()
+            if replacing:
+                store._ensure_master()
+                revision = sha256(store.master.read_bytes()).hexdigest()
+                if replace_revision != revision:
+                    raise MasterExists(store, revision)
+            elif replace_revision:
+                raise ValueError("The previous master was removed. Choose the workbook again to add it.")
             writer = (lambda path: path.write_bytes(content)) if has_register else book.save
-            atomic_write(store.master, writer)
+            if replacing:
+                # Validate and save the new workbook before moving any active files.
+                with TemporaryDirectory(dir=store.directory) as stage:
+                    prepared = Path(stage) / store.course
+                    prepared.mkdir()
+                    writer(prepared / store.master.name)
+                    backup = store.archive_course()
+                    try:
+                        prepared.rename(store.course_dir)
+                    except OSError:
+                        backup.rename(store.course_dir)
+                        raise
+            else:
+                store.course_dir.mkdir(parents=True, exist_ok=True)
+                atomic_write(store.master, writer)
         return {"semester": semester, "course": course, "students": len(students),
-                "sections": [section for section in SECTIONS if section in sheets]}
+                "sections": [section for section in SECTIONS if section in sheets], "replaced": replacing}
     finally:
         book.close()

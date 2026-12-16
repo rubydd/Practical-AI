@@ -6,6 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zoneinfo import ZoneInfo
+from uuid import uuid4
 
 from filelock import FileLock
 from openpyxl import load_workbook
@@ -59,6 +60,7 @@ class AttendanceStore:
         self.semester = semester
         self.course = course
         self.course_dir = self.course_path(semester, course)
+        self.archive_dir = directory / "archived_courses" / semester_folder(semester) / course
         self.master = self.course_dir / f"{course}_Master.xlsx"
         self.template = template if (semester, course) == (SEMESTER, COURSE) else None
         self.legacy_master = directory / "master.xlsx"
@@ -101,7 +103,7 @@ class AttendanceStore:
 
     def has_master_source(self):
         return self.master.is_file() or (self.template is not None and (
-            self.template.is_file() or self.legacy_master.is_file()
+            self.legacy_master.is_file() or (self.template.is_file() and not self.archive_dir.exists())
         ))
 
     def ensure_master(self):
@@ -146,8 +148,19 @@ class AttendanceStore:
                 path.unlink()
         self.initialized = True
 
+    def archive_course(self):
+        # Caller holds the master lock and has initialized the active master.
+        self.archive_dir.mkdir(parents=True, exist_ok=True)
+        destination = self.archive_dir / uuid4().hex
+        self.course_dir.rename(destination)
+        return destination
+
     def snapshot(self):
-        self.ensure_master()
+        with self.lock:
+            self._ensure_master()
+            return self._snapshot()
+
+    def _snapshot(self):
         with self.master.open("rb") as source:
             book = load_workbook(source, read_only=True, data_only=True)
             try:
@@ -170,9 +183,9 @@ class AttendanceStore:
         return {"files": files, "students": students, "semesters": [{"name": self.semester, "courses": [course]}]}
 
     def email_tasks(self):
-        self.ensure_master()
-        with self.master.open("rb") as source:
-            book = load_workbook(source, read_only=True, data_only=True)
+        with self.lock:
+            self._ensure_master()
+            book = load_workbook(self.master, read_only=True, data_only=True)
             try:
                 return absence_tasks(book, records(book), self.semester, self.course)
             finally:

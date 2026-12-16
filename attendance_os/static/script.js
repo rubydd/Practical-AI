@@ -221,7 +221,7 @@ function renderCourse(course,semester){
  const roster=course.students;
  const scope=escape('?'+new URLSearchParams({semester,course:course.code}));
  const sectionNames=course.sessions[0]?.sections.map(section=>section.name)||[];
- const master='<details class="session"><summary>Master File</summary><div class="content"><div class="actions"><a class="download" href="/api/download/master'+scope+'">Download Master File</a><a class="download" href="/api/download/course'+scope+'">Download Course Attendance Records</a></div>'+sectionNames.map(name=>renderMasterSection(name,roster,course.sessions)).join('')+'</div></details>';
+ const master='<details class="session"><summary>Master File</summary><div class="content"><div class="actions"><a class="download" href="/api/download/master'+scope+'">Download Master File</a><a class="download" href="/api/download/course'+scope+'">Download Course Attendance Records</a><button type="button" data-master-action="replace" data-scope="'+scope+'">Replace Master File</button><button type="button" data-master-action="remove" data-scope="'+scope+'">Remove Master File</button></div>'+sectionNames.map(name=>renderMasterSection(name,roster,course.sessions)).join('')+'</div></details>';
  const records='<details class="session"><summary>Session Records</summary><div class="content">'+course.sessions.map(session=>renderSession(session,scope)).join('')+'</div></details>';
  return '<details class="session"><summary>'+escape(course.code)+'</summary><div class="content">'+master+records+'</div></details>';
 }
@@ -233,7 +233,7 @@ async function renderDatabase(){
    if(!response.ok)throw Error(payload.error||'Could not load the attendance records.');
    $('records').innerHTML=payload.semesters.length?payload.semesters.map(semester=>
      '<details class="session"><summary>'+escape(semester.name)+'</summary><div class="content">'+semester.courses.map(course=>renderCourse(course,semester.name)).join('')+'</div></details>'
-   ).join(''):'<p class="card empty">Upload an export on Home to add a semester.</p>';
+   ).join(''):'<p class="card empty">Add a course master to get started.</p>';
  }catch(error){$('records').textContent=error.message}
 }
 function openDialog(title,body){$('dialogTitle').textContent=title;$('dialogBody').innerHTML=body;$('preview').showModal()}
@@ -253,8 +253,8 @@ async function copy(text){
  }
  feedback('Copied to clipboard.');
 }
-let pendingMaster, masterBusy=false;
-async function addMaster(file,semester=''){
+let pendingMaster, replacementTarget, masterBusy=false;
+async function addMaster(file,semester='',targetCourse){
  if(masterBusy||!file)return;
  masterBusy=true;$('masterBrowse').disabled=true;
  $('masterStatus').textContent='Reading '+file.name+'…';
@@ -262,28 +262,83 @@ async function addMaster(file,semester=''){
  try{
    const form=new FormData();form.append('file',file);
    if(semester)form.append('semester',semester);
-   const response=await fetch('/api/masters',{method:'POST',body:form});
-   const payload=await response.json();
+   if(targetCourse)form.append('target_course',targetCourse);
+   const submit=()=>fetch('/api/masters',{method:'POST',body:form});
+   let response=await submit(), payload=await response.json();
+   while(payload.replacement){
+     const {course,semester,revision}=payload.replacement;
+     const message='Replace the master for '+course+' in '+semester+'? The previous workbook and its session uploads will move to a local backup. The new workbook becomes the active record.';
+     if(!window.confirm(message)){
+       $('masterStatus').textContent='Replacement cancelled.';
+       pendingMaster=null;
+       return;
+     }
+     form.set('replace_revision',revision);
+     response=await submit();
+     payload=await response.json();
+   }
    if(payload.semester_required){
      pendingMaster=file;
+     $('semesterForm').reset();
+     updateCustomSemester();
      $('masterStatus').textContent=payload.error;
      $('semesterForm').hidden=false;$('masterSemester').focus();
      return;
    }
    if(!response.ok)throw Error(payload.error||'The master could not be added.');
    const item=payload.result;
-   $('masterStatus').textContent='Added '+item.course+' for '+item.semester+' · '+item.students+' students · '+item.sections.join(', ');
-   pendingMaster=null;$('masterSemester').value='';
+   $('masterStatus').textContent=(item.replaced?'Replaced the master for ':'Added ')+item.course+' for '+item.semester+' · '+item.students+' students · '+item.sections.join(', ');
+   pendingMaster=null;
    await renderDatabase();
  }catch(error){
    $('masterStatus').textContent=error.message;
    if(semester&&pendingMaster)$('semesterForm').hidden=false;
  }finally{masterBusy=false;$('masterBrowse').disabled=false;$('masterFile').value=''}
 }
+function updateCustomSemester(){
+ const isOther=$('masterSemester').value==='other', input=$('masterOtherSemester');
+ $('masterOtherSemesterField').hidden=!isOther;
+ input.disabled=!isOther;
+ input.required=isOther;
+}
 function setupMasterUpload(){
- $('masterBrowse').onclick=()=>$('masterFile').click();
- $('masterFile').onchange=()=>{pendingMaster=null;addMaster($('masterFile').files[0])};
- $('semesterForm').onsubmit=event=>{event.preventDefault();addMaster(pendingMaster,$('masterSemester').value.trim())};
+ $('masterBrowse').onclick=()=>{replacementTarget=null;$('masterFile').click()};
+ $('masterFile').onchange=()=>{
+   const target=replacementTarget;
+   replacementTarget=null;
+   pendingMaster=null;
+   addMaster($('masterFile').files[0],target?.get('semester')||'',target?.get('course'));
+ };
+ $('records').addEventListener('click',async event=>{
+   const button=event.target.closest('[data-master-action]');
+   if(!button||masterBusy)return;
+   const scope=button.dataset.scope, target=new URLSearchParams(scope);
+   if(button.dataset.masterAction==='replace'){
+     replacementTarget=target;
+     $('masterFile').click();
+     return;
+   }
+   const label=target.get('course')+' in '+target.get('semester');
+   if(!window.confirm('Remove the master for '+label+'? The workbook and its session uploads will move to a local backup.'))return;
+   masterBusy=true;
+   button.disabled=true;
+   try{
+     const response=await fetch('/api/masters'+scope,{method:'DELETE'});
+     if(!response.ok)throw Error('Could not remove the master. Refresh the Database and try again.');
+     $('masterStatus').textContent='Removed the master for '+label+'.';
+     pendingMaster=null;
+     $('semesterForm').hidden=true;
+     await renderDatabase();
+   }catch(error){$('masterStatus').textContent=error.message}
+   finally{masterBusy=false;button.disabled=false}
+ });
+ $('masterSemester').onchange=updateCustomSemester;
+ $('semesterForm').onsubmit=event=>{
+   event.preventDefault();
+   const selected=$('masterSemester').value;
+   const semester=selected==='other'?$('masterOtherSemester').value.trim():selected;
+   if(semester)addMaster(pendingMaster,semester);
+ };
  for(const type of ['dragover','dragleave','drop'])$('masterDrop').addEventListener(type,event=>{
    event.preventDefault();$('masterDrop').classList.toggle('active',type==='dragover');
    if(type!=='drop')return;

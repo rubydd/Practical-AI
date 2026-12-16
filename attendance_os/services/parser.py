@@ -16,12 +16,32 @@ SEMESTER_PATTERN = re.compile(
 )
 
 
+def semester_label(year, term):
+    return f"{year}-{(year + 1) % 100:02d} {term} (MSBA)"
+
+
+def semester_options(today):
+    # Month-level boundaries for the picker. The workbook can specify its exact term.
+    terms = ("Fall-1", "Fall-2", "Spring-1", "Spring-2")
+    academic_year = today.year - (today.month < 8)
+    if today.month >= 10:
+        current = 1
+    elif today.month >= 8:
+        current = 0
+    else:
+        current = 2 if today.month < 3 else 3
+    return [
+        semester_label(academic_year + slot // len(terms), terms[slot % len(terms)])
+        for slot in range(current, current + 12)
+    ]
+
+
 def semester_labels(value):
     for match in SEMESTER_PATTERN.finditer(str(value)):
         year, next_year, term, part = match.groups()
         expected = str(int(year) + 1)
         if next_year == expected or next_year == expected[-2:]:
-            yield f"{year}-{expected[-2:]} {term.title()}{'-' + part if part else ''} (MSBA)"
+            yield semester_label(int(year), term.title() + ("-" + part if part else ""))
 
 
 def normalize_semester(value):

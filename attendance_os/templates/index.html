@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Attendance OS · HKUST MSBA</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='policy-center-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='semester-picker-1') }}">
 
 </head>
 <body>
@@ -47,7 +47,15 @@
 </div>
 <form class="block" id="semesterForm" hidden>
   <label for="masterSemester">Semester</label>
-  <input id="masterSemester" required placeholder="2027-28 Spring (MSBA)">
+  <select id="masterSemester" required>
+    <option value="">Choose a semester</option>
+    {% for semester in semesters %}<option value="{{ semester }}">{{ semester }}</option>{% endfor %}
+    <option value="other">Other semester</option>
+  </select>
+  <label id="masterOtherSemesterField" for="masterOtherSemester" hidden>
+    Other semester
+    <input id="masterOtherSemester" placeholder="2025-26 Spring (MSBA)" disabled>
+  </label>
   <button type="submit">Add Course</button>
 </form>
 <p id="masterStatus" role="status" aria-live="polite"></p>
@@ -87,7 +95,7 @@
 <dialog id="preview"><div class="row"><h2 id="dialogTitle"></h2><form method="dialog"><button>Close</button></form></div><div id="dialogBody"></div></dialog>
 <div id="feedback" role="status"></div>
 <script defer src="{{ url_for('static', filename='email_threads.js', v='v1-release') }}"></script>
-<script defer src="{{ url_for('static', filename='script.js', v='batch-upload-1') }}"></script>
+<script defer src="{{ url_for('static', filename='script.js', v='master-management-1') }}"></script>
 {% if page == "assistant" %}<script defer src="{{ url_for('static', filename='assistant.js', v='v1-release') }}"></script>{% endif %}
 {% if page == 'policy' %}<script defer src="{{ url_for('static', filename='policy_center.js', v='scope-freeze-1') }}"></script>{% endif %}
 </body>
