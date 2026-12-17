@@ -53,7 +53,7 @@ class PolicyLibrary:
     def __init__(self, directory, shared=None):
         self.root = Path(directory) / "policies"
         self.shared = Path(shared or self.root)
-        self.lock = FileLock(self.root / "policy_registry.lock", timeout=5)
+        self.lock_path = self.root / "policy_registry.lock"
 
     def _locate(self, metadata):
         choices = [self.root / metadata["path"]]
@@ -67,7 +67,8 @@ class PolicyLibrary:
     def initialize(self):
         self.root.mkdir(parents=True, exist_ok=True)
         registry = self.root / "policy_registry.json"
-        with self.lock:
+        # Construct the lock in the calling worker, not before Gunicorn forks.
+        with FileLock(self.lock_path, timeout=5):
             previous = json.loads(registry.read_text(encoding="utf-8")) if registry.is_file() else {"documents":[]}
             documents = []
             for meta in (OFFICIAL_META, OPERATIONAL_META):
