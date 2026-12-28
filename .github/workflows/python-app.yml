@@ -22,7 +22,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.11"
 
       - name: Install dependencies
         run: |
@@ -35,3 +35,11 @@ jobs:
           ATTENDANCE_CONTINUOUS_LEARNING: "0"
         run: |
           python -m pytest --import-mode=importlib -v
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run JavaScript regression tests
+        run: node --test tests/*.js

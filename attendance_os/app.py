@@ -44,6 +44,12 @@ def create_app(data_dir=None, *, continuous_learning=None):
 
     @app.before_request
     def guard_paused_features():
+        # A third-party website must not submit a local attendance workbook.
+        # Same-origin browser requests and local CLI/test clients remain supported.
+        if request.method in ("POST", "PATCH", "DELETE"):
+            origin = request.headers.get("Origin")
+            if origin and origin != request.host_url.rstrip("/"):
+                return jsonify(error="Cross-origin requests are not allowed."), 403
         if not continuous_learning and (
             request.path.startswith("/api/policy/")
             or request.path in ("/policy-center", "/api/policy", "/api/assistant/guidance")
@@ -416,6 +422,10 @@ def create_app(data_dir=None, *, continuous_learning=None):
         store = requested_store()
         if session is not None and session not in range(1, 8):
             abort(404)
+        with store.lock:
+            return export_attendance_csv(store, session)
+
+    def export_attendance_csv(store, session):
         snapshot = store.snapshot()
         sessions = [session] if session else list(range(1, 8))
         output = StringIO()
@@ -424,8 +434,8 @@ def create_app(data_dir=None, *, continuous_learning=None):
         for student in snapshot["students"]:
             if session and session not in student["marks"]:
                 continue
-            name = student["name"]
-            sid = student["id"]
+            name = str(student["name"])
+            sid = str(student["id"])
             # Keep uploaded text from becoming executable spreadsheet formulas.
             text_fields = ["'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
                            for value in (sid, name)]
@@ -433,9 +443,14 @@ def create_app(data_dir=None, *, continuous_learning=None):
                              student["absences"]])
         data = output.getvalue().encode("utf-8-sig")
         if session:
-            path = store.session_path(session) / f"{store.course}_Session_{session:02d}.csv"
+            filename = f"{store.course}_Session_{session:02d}.csv"
+            # A freshly registered master may have historical records but no
+            # session directory. Hold the lock so removal cannot recreate it.
+            path = store.session_path(session) / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write(path, lambda target: target.write_bytes(data))
-            return send_file(path, as_attachment=True, max_age=0)
+            return send_file(BytesIO(data), mimetype="text/csv", as_attachment=True,
+                             download_name=filename, max_age=0)
         return send_file(BytesIO(data), mimetype="text/csv",
                          as_attachment=True, download_name=f"{store.course}_Course.csv")
 

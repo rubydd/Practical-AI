@@ -13,7 +13,14 @@ const flaggedByPolicy=task=>{
  return Number.isInteger(limit)&&task.total>limit;
 };
 let tasks=[], sent={}, storageAvailable=true;
-try{const saved=localStorage.getItem(storageKey);if(saved)sent=JSON.parse(saved)}
+try{
+ const saved=localStorage.getItem(storageKey);
+ if(saved){
+   const parsed=JSON.parse(saved);
+   if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Error('Invalid saved status');
+   sent=parsed;
+ }
+}
 catch{storageAvailable=false}
 let busy=false,feedbackTimer;
 function feedback(message){
@@ -349,6 +356,8 @@ function setupMasterUpload(){
 async function refreshEmailTasks(){
  const button=$('refreshEmailTasks');
  button.disabled=true;$('emailTaskStatus').textContent='Loading saved email tasks…';
+ // Do not expose old drafts if attendance has changed or the refresh fails.
+ $('emailQueue').hidden=true;
  try{
    const response=await fetch('/api/email-tasks');
    if(!response.ok)throw Error('Could not load email tasks. Try again.');
@@ -356,7 +365,7 @@ async function refreshEmailTasks(){
    $('emailQueue').hidden=false;
    button.textContent='Refresh Email Tasks';
    $('emailTaskStatus').textContent='';
- }catch(error){$('emailTaskStatus').textContent=error.message}
+ }catch(error){$('emailTaskStatus').textContent=error.message+' Email queue hidden until a successful refresh.'}
  finally{button.disabled=false}
 }
 async function uploadOne(file){
@@ -391,7 +400,7 @@ function renderBatchResults(results,total){
 }
 async function uploadBatch(files){
  if(busy||!files.length)return;
- busy=true;$('browse').disabled=true;$('refreshEmailTasks').disabled=true;$('result').hidden=true;
+ busy=true;$('browse').disabled=true;$('refreshEmailTasks').disabled=true;$('result').hidden=true;$('emailQueue').hidden=true;
  const results=[];
  try{
    for(const file of files){
