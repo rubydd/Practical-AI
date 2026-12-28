@@ -89,8 +89,9 @@ def create_app(data_dir=None, *, continuous_learning=None):
             if semester_folder(semester) == semester_dir and path.name == f"{course}_Master.xlsx":
                 yield store_for(semester, course)
 
-    def all_tasks():
-        return [with_policy_draft(task) for store in all_stores() for task in store.email_tasks()]
+    def all_tasks(stores=None):
+        return [with_policy_draft(task) for store in (all_stores() if stores is None else stores)
+                for task in store.email_tasks()]
 
     def uploaded_workbook():
         file = request.files.get("file")
@@ -383,6 +384,10 @@ def create_app(data_dir=None, *, continuous_learning=None):
                            previous_tasks=conflict.previous_tasks), 409
         except ValueError as error:
             return jsonify(error=str(error)), 400
+        # The batch UI refreshes the complete queue once after the last file.
+        # Keep the original response contract for other API clients.
+        if request.form.get("defer_tasks") == "1":
+            return jsonify(result=result, duplicate=duplicate, replaced=replaced)
         try:
             tasks = all_tasks()
         except (OSError, Timeout, ValueError):
@@ -393,7 +398,10 @@ def create_app(data_dir=None, *, continuous_learning=None):
 
     @app.get("/api/email-tasks")
     def email_tasks():
-        response = jsonify(tasks=all_tasks())
+        stores = list(all_stores())
+        response = jsonify(tasks=all_tasks(stores), courses=[
+            {"semester": store.semester, "course": store.course} for store in stores
+        ])
         response.headers["Cache-Control"] = "no-store"
         return response
 

@@ -33,3 +33,13 @@ nav a{font:inherit;font-weight:600;color:var(--blue);border:1px solid var(--line
 .policy-form label input[type=checkbox]{display:inline;width:auto}
 
 #semesterForm select,#semesterForm input{max-width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:6px;font:inherit;color:inherit;background:white}
+
+/* Daily task filters and review metrics. */
+.metrics{grid-template-columns:repeat(5,minmax(0,1fr))}
+.queue-filters{display:grid;grid-template-columns:minmax(150px,1fr) minmax(130px,1fr) minmax(180px,1.4fr) auto;gap:12px;align-items:end}
+.queue-filters label{display:grid;gap:4px;font-weight:600}
+.queue-filters input,.queue-filters select{min-width:0;width:100%;font:inherit;color:inherit;border:1px solid var(--line);border-radius:6px;padding:8px;background:white}
+#queueFilterStatus:not(:empty){margin-top:8px}
+#readyCount,#reviewCount{font-weight:500}
+@media(max-width:760px){.queue-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:430px){.queue-filters{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}

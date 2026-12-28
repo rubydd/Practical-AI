@@ -68,6 +68,7 @@ def test_committed_upload_survives_navigation_and_restart(tmp_path):
     root = tmp_path / "data"
     with patch("app.ROOT", tmp_path):
         client = create_app(root).test_client()
+        assert client.get("/api/email-tasks").json["courses"] == []
         book = load_workbook(BytesIO(historical_master()))
         sheet = book["ISOM5510 (L2)"]
         sheet["B9"] = "100"
@@ -80,11 +81,14 @@ def test_committed_upload_survives_navigation_and_restart(tmp_path):
         assert client.post("/api/masters", data={
             "file": (content, "ISOM5510.xlsx"), "semester": SEMESTER,
         }).status_code == 201
+        assert client.get("/api/email-tasks").json["courses"] == [{"course": "ISOM5510", "semester": SEMESTER}]
         response = client.post("/api/upload", data={
             "file": (BytesIO(export(2, "09/11/2026")), "attendance.xlsx"),
+            "defer_tasks": "1",
         })
         assert response.status_code == 200
         assert response.json["result"]["absent"] == 1
+        assert "tasks" not in response.json
         assert client.get("/database").status_code == 200
         assert client.get("/").status_code == 200
         assert len(client.get("/api/email-tasks").json["tasks"]) == 1
@@ -92,5 +96,9 @@ def test_committed_upload_survives_navigation_and_restart(tmp_path):
         restarted = create_app(root).test_client()
         snapshot = restarted.get("/api/files").json
         assert snapshot["files"][0]["name"] == "attendance.xlsx"
-        assert snapshot["semesters"][0]["courses"][0]["students"][0]["marks"]["2"] == "Absent"
+        course = snapshot["semesters"][0]["courses"][0]
+        assert course["students"][0]["marks"]["2"] == "Absent"
+        session = course["sessions"][1]
+        assert session["recorded_sections"] == 1
+        assert [section["name"] for section in session["sections"]] == ["L2"]
         assert len(restarted.get("/api/email-tasks").json["tasks"]) == 1

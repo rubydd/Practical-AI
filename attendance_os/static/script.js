@@ -2,6 +2,7 @@
 const $=id=>document.getElementById(id);
 const storageKey='hkust-attendance-os-email-status-v1';
 const batchStorageKey='hkust-attendance-os-last-upload-v1';
+const filterStorageKey='hkust-attendance-os-queue-filters-v1';
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const dateLabel=day=>new Intl.DateTimeFormat('en-US',{dateStyle:'long',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
 const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -24,6 +25,7 @@ try{
 }
 catch{storageAvailable=false}
 let busy=false,feedbackTimer,queueRequest=0;
+let queueFilters={semester:'',course:'',search:''};
 function feedback(message){
  $('feedback').textContent=message;
  clearTimeout(feedbackTimer);
@@ -82,7 +84,7 @@ function showTasks(records){
  renderHome();
 }
 function pending(){
- return tasks.filter(t=>!t.sent&&sendable(t)).sort((a,b)=>Number(flaggedByPolicy(b))-Number(flaggedByPolicy(a))||a.date.localeCompare(b.date));
+ return tasks.filter(t=>!t.sent&&sendable(t)).sort((a,b)=>Number(flaggedByPolicy(b))-Number(flaggedByPolicy(a))||Number(b.policy?.notification_type==='formal_warning')-Number(a.policy?.notification_type==='formal_warning')||a.date.localeCompare(b.date)||a.session-b.session);
 }
 function warnings(){
  const flagged=new Map();
@@ -98,8 +100,8 @@ function warnings(){
 function taskCard(t){
  const flagged=flaggedByPolicy(t), contact=validRecipient(t.email);
  const review=!t.sent&&!sendable(t);
- const button=(label,action)=>'<button data-action="'+action+'" data-id="'+escape(t.id)+'">'+label+'</button>';
- let actions=button(hasDraft(t)?'View Email':review?'View Policy':'View Record','view');
+ const button=(label,action,primary=false)=>'<button type="button"'+(primary?' class="primary"':'')+' data-action="'+action+'" data-id="'+escape(t.id)+'">'+label+'</button>';
+ let actions=button(hasDraft(t)?'View Email':review?'Review Case':'View Record','view',!t.sent);
  if(t.sent&&!t.archived)actions+=button('Undo','undo');
  if(!t.sent&&sendable(t)){
    actions+=(contact?button('Copy Recipient','to'):'')+button('Copy Subject','subject')+button('Copy Email Body','body')+button('Mark as Sent','sent');
@@ -110,10 +112,10 @@ function taskCard(t){
  return '<article class="card task'+(flagged?' flag':'')+'"><div class="row"><h3>'+escape(t.name||'Student')+' <small>· '+escape(t.studentId)+'</small></h3><span class="tag '+(t.sent?'success':(flagged||review)?'warning':'')+'">'+badge+'</span></div><small>'+ (contact?escape(t.email):'Recipient not available — enter manually in Outlook')+'</small><div class="facts"><span>'+escape(t.course)+(t.semester?' · '+escape(t.semester):'')+' · '+escape(t.section)+' · Session '+t.session+'</span><span>'+dateLabel(t.date)+'</span><strong class="'+(flagged?'warning':'')+'">'+t.count+' cumulative absence'+(t.count===1?'':'s')+'</strong>'+ (label?'<span>'+escape(label)+'</span>':'')+'</div>'+reason+'<div class="actions">'+actions+'</div></article>';
 }
 function renderEmailMetrics(queueCount=pending().length){
- const sentCount=recordedSentCount(), warned=warnings().length;
- $('metrics').innerHTML=[['Total Emails',queueCount+sentCount],['To Send',queueCount],['Sent',sentCount],['Warning',warned]].map(([label,n])=>{
+ const sentCount=recordedSentCount(), warned=warnings().length, reviewCount=reviewTasks().length;
+ $('metrics').innerHTML=[['Total Emails',queueCount+sentCount],['To Send',queueCount],['Needs Review',reviewCount],['Sent',sentCount],['Warning',warned]].map(([label,n])=>{
    const content='<span>'+label+'</span><strong>'+n+'</strong>';
-   return label==='Warning'?'<button id="warningMetric" class="card metric'+(n?' alert':'')+'">'+content+'</button>':'<div class="card metric">'+content+'</div>';
+   return label==='Warning'?'<button id="warningMetric" class="card metric'+(n?' alert':'')+'">'+content+'</button>':label==='Needs Review'?'<button id="reviewMetric" class="card metric'+(n?' alert':'')+'">'+content+'</button>':'<div class="card metric">'+content+'</div>';
  }).join('');
 }
 function restorableDrafts(){
@@ -177,14 +179,63 @@ function emptyQueueMessage(reviewCount){
  }
  return reasons.join(' ')||'No attendance notices are ready to send.';
 }
+function reviewTasks(){
+ return tasks.filter(t=>!t.sent&&!sendable(t)&&t.policy?.action!=='no_email_required');
+}
+function filterQueue(records,filters=queueFilters){
+ const words=filters.search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+ return records.filter(t=>(!filters.semester||t.semester===filters.semester)&&
+   (!filters.course||t.course===filters.course)&&
+   words.every(word=>[t.name,t.studentId,t.email].join(' ').toLowerCase().includes(word)));
+}
+function setFilterOptions(){
+ const semesters=[...new Set(tasks.map(t=>t.semester).filter(Boolean))].sort().reverse();
+ if(!semesters.includes(queueFilters.semester))queueFilters.semester='';
+ const courses=[...new Set(tasks.filter(t=>!queueFilters.semester||t.semester===queueFilters.semester).map(t=>t.course).filter(Boolean))].sort();
+ if(!courses.includes(queueFilters.course))queueFilters.course='';
+ for(const [id,values,key,label] of [['queueSemester',semesters,'semester','All semesters'],['queueCourse',courses,'course','All courses']]){
+   const select=$(id);
+   select.replaceChildren(new Option(label,''),...values.map(value=>new Option(value,value)));
+   select.value=queueFilters[key];
+ }
+ if($('queueSearch').value!==queueFilters.search)$('queueSearch').value=queueFilters.search;
+ $('queueFilters').hidden=!tasks.length;
+}
+function persistQueueFilters(){
+ try{sessionStorage.setItem(filterStorageKey,JSON.stringify(queueFilters))}catch{}
+}
+function resetQueueFilters(){
+ queueFilters={semester:'',course:'',search:''};
+ persistQueueFilters();renderHome();
+}
+function setupQueueFilters(){
+ if(!$('queueSemester'))return;
+ try{
+   const saved=JSON.parse(sessionStorage.getItem(filterStorageKey)||'null');
+   if(saved&&['semester','course','search'].every(k=>typeof saved[k]==='string'))queueFilters=saved;
+ }catch{}
+ for(const [id,key,event] of [['queueSemester','semester','change'],['queueCourse','course','change'],['queueSearch','search','input']]){
+   $(id).addEventListener(event,()=>{
+     queueFilters[key]=$(id).value;
+     if(key==='semester')queueFilters.course='';
+     persistQueueFilters();renderHome();
+   });
+ }
+ $('resetQueueFilters').onclick=resetQueueFilters;
+}
 function renderHome(){
- const queue=pending();
- renderEmailMetrics(queue.length);
+ const allReady=pending(), allReview=reviewTasks();
+ renderEmailMetrics(allReady.length);
+ setFilterOptions();
+ const queue=filterQueue(allReady), review=filterQueue(allReview);
+ const active=Boolean(queueFilters.semester||queueFilters.course||queueFilters.search.trim());
+ $('readyCount').textContent=active?queue.length+' of '+allReady.length:String(queue.length);
+ $('reviewCount').textContent=active?review.length+' of '+allReview.length:String(review.length);
+ $('queueFilterStatus').textContent=active?'Showing '+(queue.length+review.length)+' of '+(allReady.length+allReview.length)+' open tasks. Dashboard totals cover all courses.':'';
  $('reviewSentStatus').hidden=!restorableDrafts().length;
- const review=tasks.filter(t=>!t.sent&&!sendable(t)&&t.policy?.action!=='no_email_required');
  const cleared=restorableDrafts().filter(task=>sent[task.id]?.cleared).length;
  const restore=cleared?'<div class="actions"><button type="button" class="primary" id="restoreClearedDrafts">Restore '+cleared+' Draft'+(cleared===1?'':'s')+' to Queue</button></div>':'';
- $('ready').innerHTML=queue.length?queue.map(taskCard).join(''):'<div class="card empty"><p>'+escape(emptyQueueMessage(review.length))+'</p>'+restore+'</div>';
+ $('ready').innerHTML=queue.length?queue.map(taskCard).join(''):'<div class="card empty"><p>'+escape(active&&allReady.length?'No ready emails match these filters.':emptyQueueMessage(allReview.length))+'</p>'+restore+'</div>';
  $('needsReview').hidden=!review.length;
  $('reviewList').innerHTML=review.map(taskCard).join('');
  renderEmailHistory();
@@ -247,9 +298,9 @@ async function renderDatabase(){
 function openDialog(title,body){$('dialogTitle').textContent=title;$('dialogBody').innerHTML=body;$('preview').showModal()}
 function showWarnings(){
  const flagged=warnings();
- openDialog('Students with Four or More Absences',flagged.length?'<div class="table"><table><thead><tr><th>Student</th><th>Course</th><th>Absences</th><th>Latest Absence</th><th>Email Status</th></tr></thead><tbody>'+flagged.map(s=>{
-   return '<tr><td>'+escape(s.name)+'</td><td>'+escape(s.course)+'</td><td>'+s.total+'</td><td>'+dateLabel(s.date)+'</td><td>'+(s.sent?'Completed':'Not Sent')+'</td></tr>';
- }).join('')+'</tbody></table></div>':'<p class="empty">No students have four or more absences.</p>');
+ openDialog('Students Flagged by Attendance Policy',flagged.length?'<div class="table"><table><thead><tr><th>Student</th><th>Course / Semester</th><th>Absences</th><th>Latest Absence</th><th>Action</th></tr></thead><tbody>'+flagged.map(s=>{
+   return '<tr><td>'+escape(s.name)+'</td><td>'+escape(s.course)+'<br><small>'+escape(s.semester||'')+'</small></td><td>'+s.total+'</td><td>'+dateLabel(s.date)+'</td><td>'+(!sendable(s)?'Staff review required':s.sent?'Completed':'Email pending')+'</td></tr>';
+ }).join('')+'</tbody></table></div>':'<p class="empty">No students currently exceed the retrieved policy threshold.</p>');
 }
 async function copy(text){
  try{await navigator.clipboard.writeText(text)}
@@ -366,6 +417,7 @@ async function refreshEmailTasks(){
    const payload=await response.json();
    if(requestId!==queueRequest)return;
    showTasks(payload.tasks);
+   if($('setupNotice'))$('setupNotice').hidden=!Array.isArray(payload.courses)||payload.courses.length>0;
    $('emailQueue').hidden=false;
    button.textContent='Refresh Email Tasks';
    $('emailTaskStatus').textContent='';
@@ -375,7 +427,7 @@ async function refreshEmailTasks(){
 async function uploadOne(file){
  if(!/\.xlsx$/i.test(file.name)||!file.size)throw Error('Choose a non-empty .xlsx export.');
  if(file.size>10*1024*1024)throw Error('Choose an export no larger than 10 MB.');
- const form=new FormData();form.append('file',file);
+ const form=new FormData();form.append('file',file);form.append('defer_tasks','1');
  for(let attempt=0;attempt<5;attempt++){
    const response=await fetch('/api/upload',{method:'POST',body:form});
    const payload=await response.json();
@@ -399,7 +451,7 @@ function renderBatchResults(results,total,restored=false){
  $('result').hidden=false;
  $('result').innerHTML='<h2>'+(restored?'Last Batch Upload Results':'Batch Upload Results')+'</h2>'+(restored?'<p class="muted">Previous upload summary. Current attendance records are in Database.</p>':'')+'<p>'+count+' successful · '+results.filter(r=>r.status==='Failed').length+' failed · '+results.filter(r=>r.status==='Skipped').length+' skipped · '+results.length+'/'+total+' processed</p>'+results.map(r=>{
    const x=r.record;
-   return '<div class="block file"><strong>'+escape(r.name)+'</strong> <span class="tag '+(x?'success':'warning')+'">'+escape(r.status)+'</span>'+(x?'<div class="facts"><span>'+escape(x.course)+' · '+escape(x.section)+' · Session '+escape(x.session)+'</span><span>'+dateLabel(x.date)+'</span><span>'+x.total+' students · '+x.present+' present · '+x.absent+' absent</span></div>':'')+(r.message?'<p>'+escape(r.message)+'</p>':'')+(x?.warnings?.length?'<details><summary>Attendance validation warnings ('+x.warnings.length+')</summary><ul>'+x.warnings.map(w=>'<li>'+escape(w)+'</li>').join('')+'</ul></details>':'')+'</div>';
+   return '<div class="block file"><strong>'+escape(r.name)+'</strong> <span class="tag '+(x?'success':'warning')+'">'+escape(r.status)+'</span>'+(x?'<div class="facts"><span>'+escape(x.course)+(x.semester?' · '+escape(x.semester):'')+' · '+escape(x.section)+' · Session '+escape(x.session)+'</span><span>'+dateLabel(x.date)+'</span><span>'+x.total+' students · '+x.present+' present · '+x.absent+' absent</span></div>':'')+(r.message?'<p>'+escape(r.message)+'</p>':'')+(x?.warnings?.length?'<details><summary>Attendance validation warnings ('+x.warnings.length+')</summary><ul>'+x.warnings.map(w=>'<li>'+escape(w)+'</li>').join('')+'</ul></details>':'')+'</div>';
  }).join('');
 }
 function saveBatchResults(results,total,complete){
@@ -423,6 +475,7 @@ function protectUploadNavigation(event){
 }
 function initHome(){
  initEmailHistory();
+ setupQueueFilters();
  restoreBatchResults();
  return refreshEmailTasks();
 }
@@ -458,6 +511,7 @@ document.addEventListener('click',event=>{
  if(button.id==='restoreClearedDrafts'){restoreClearedDrafts();return}
  if(button.id==='reviewSentStatus'){reviewSentStatus();return}
  if(button.id==='warningMetric'){showWarnings();return}
+ if(button.id==='reviewMetric'){resetQueueFilters();if(reviewTasks().length)$('needsReview').scrollIntoView({block:'start'});return}
  const action=button.dataset.action;
  const active=tasks.find(t=>t.id===button.dataset.id);
  const task=(action==='view'&&sent[button.dataset.id])||active;
@@ -472,7 +526,7 @@ document.addEventListener('click',event=>{
  if(['to','subject','body'].includes(action)){copy(email[action]);return}
  if(action==='sent'||action==='undo'){
    saveStatus(task,action==='sent'?today():null);
-   if(action==='undo'&&$('preview').open)$('preview').close();
+   if($('preview').open)$('preview').close();
    renderHome();if(storageAvailable)feedback(action==='sent'?'Marked as sent.':'Moved back to Ready-to-Send Emails.');
  }
 });

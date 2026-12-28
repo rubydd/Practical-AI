@@ -11,7 +11,7 @@ from uuid import uuid4
 from filelock import FileLock
 from openpyxl import load_workbook
 
-from .attendance import SECTIONS, apply_attendance, class_col_letters, course_attendance
+from .attendance import SECTIONS, apply_attendance, class_col_letters, course_attendance, section_sheets
 from .email_tasks import absence_tasks
 from .parser import COURSE, SEMESTER, read_card_reader
 
@@ -166,6 +166,7 @@ class AttendanceStore:
             try:
                 files = records(book)
                 students = course_attendance(book, self.course)
+                registered_sections = section_sheets(book, self.course)
             finally:
                 book.close()
         for row in files:
@@ -178,7 +179,7 @@ class AttendanceStore:
             by_section = {row["section"]: row for row in files if row["session"] == session}
             sessions.append({"number": session, "recorded_sections": len(by_section),
                              "sections": [{"name": section, "upload": by_section.get(section)}
-                                          for section in SECTIONS]})
+                                          for section in SECTIONS if section in registered_sections]})
         course = {"code": self.course, "sessions": sessions, "students": students}
         return {"files": files, "students": students, "semesters": [{"name": self.semester, "courses": [course]}]}
 

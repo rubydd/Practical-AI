@@ -108,18 +108,30 @@ function displayThread(task, panel, openLatest=false){
  }
 }
 
+function noticeEvidence(task){
+ const references=task.policy?.policy_references;
+ if(!Array.isArray(references)||!references.length)return '';
+ return '<details class="block"><summary>Policy evidence ('+references.length+')</summary><div class="content">'+
+  references.map(ref=>'<article class="block"><strong>'+escape(ref.section||ref.document||'Policy')+'</strong><p class="muted">'+escape(ref.document||'')+' · '+escape(ref.locator||'')+'</p><pre>'+escape(ref.excerpt||'')+'</pre></article>').join('')+
+  '</div></details>';
+}
 function openEmailPreview(task, expandThread=false){
  const ready=validRecipient(task.email);
  const draft=hasDraft(task);
  const to=ready?escape(task.email):'Recipient not available — enter manually in Outlook';
  const notice=draft?'<p><strong>To</strong> '+to+'</p><p><strong>Subject</strong> '+escape(task.policy.subject)+
    '</p><pre>'+escape(task.policy.body)+'</pre>'+
-   (ready&&!task.sent?'<div class="actions"><a class="download" href="'+
-   escape(mailto(task.email,task.policy.subject,task.policy.body))+'">Open in Mail App</a></div>':''):
+   (!task.sent?'<div class="actions">'+(ready?'<a class="download primary" href="'+
+   escape(mailto(task.email,task.policy.subject,task.policy.body))+'">Open in Mail App</a>':'')+
+   (ready?'<button type="button" data-action="to" data-id="'+escape(task.id)+'">Copy Recipient</button>':'')+
+   '<button type="button" data-action="subject" data-id="'+escape(task.id)+'">Copy Subject</button>'+
+   '<button type="button" data-action="body" data-id="'+escape(task.id)+'">Copy Email Body</button>'+
+   '<button type="button" data-action="sent" data-id="'+escape(task.id)+'">Mark as Sent</button></div>'+
+   '<p class="muted">Send the message in your mail app before marking it as sent.</p>':''):
    '<p>'+escape(task.policy?.review_reason||'The original notice body is unavailable.')+'</p>';
- const title=(task.name||'Student')+' · '+(draft?'Email Preview':'Email Conversation');
+ const title=(task.name||'Student')+' · '+(draft?'Email Preview':'Staff Review / Conversation');
  const undo=task.sent&&!task.archived?'<button data-action="undo" data-id="'+escape(task.id)+'">Undo Sent Status</button>':'';
- openDialog(title,notice+undo+
+ openDialog(title,'<p class="muted">'+escape(task.semester||'')+' · '+escape(task.course||'')+' · '+escape(task.section||'')+(task.session?' · Session '+escape(task.session):'')+'</p>'+notice+undo+noticeEvidence(task)+
    '<section class="block mail-thread" aria-label="AI-Assisted Response"><h3>AI-Assisted Response</h3>'+
    '<details '+(expandThread?'open':'')+'><summary>Conversation History</summary><div class="content" data-thread-log></div></details>'+
    '<form class="block" data-thread-reply><label>Paste the student’s reply<textarea name="reply" rows="4" maxlength="5000" required></textarea></label>'+
