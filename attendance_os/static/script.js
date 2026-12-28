@@ -1,6 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const storageKey='hkust-attendance-os-email-status-v1';
+const batchStorageKey='hkust-attendance-os-last-upload-v1';
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const dateLabel=day=>new Intl.DateTimeFormat('en-US',{dateStyle:'long',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
 const escape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -22,7 +23,7 @@ try{
  }
 }
 catch{storageAvailable=false}
-let busy=false,feedbackTimer;
+let busy=false,feedbackTimer,queueRequest=0;
 function feedback(message){
  $('feedback').textContent=message;
  clearTimeout(feedbackTimer);
@@ -354,6 +355,7 @@ function setupMasterUpload(){
  });
 }
 async function refreshEmailTasks(){
+ const requestId=++queueRequest;
  const button=$('refreshEmailTasks');
  button.disabled=true;$('emailTaskStatus').textContent='Loading saved email tasks…';
  // Do not expose old drafts if attendance has changed or the refresh fails.
@@ -361,12 +363,14 @@ async function refreshEmailTasks(){
  try{
    const response=await fetch('/api/email-tasks');
    if(!response.ok)throw Error('Could not load email tasks. Try again.');
-   showTasks((await response.json()).tasks);
+   const payload=await response.json();
+   if(requestId!==queueRequest)return;
+   showTasks(payload.tasks);
    $('emailQueue').hidden=false;
    button.textContent='Refresh Email Tasks';
    $('emailTaskStatus').textContent='';
- }catch(error){$('emailTaskStatus').textContent=error.message+' Email queue hidden until a successful refresh.'}
- finally{button.disabled=false}
+ }catch(error){if(requestId===queueRequest)$('emailTaskStatus').textContent=error.message+' Email queue hidden until a successful refresh.'}
+ finally{if(requestId===queueRequest)button.disabled=false}
 }
 async function uploadOne(file){
  if(!/\.xlsx$/i.test(file.name)||!file.size)throw Error('Choose a non-empty .xlsx export.');
@@ -390,28 +394,55 @@ async function uploadOne(file){
  }
  throw Error('Too many confirmation retries. Try this file again.');
 }
-function renderBatchResults(results,total){
+function renderBatchResults(results,total,restored=false){
  const count=results.filter(r=>r.record).length;
  $('result').hidden=false;
- $('result').innerHTML='<h2>Batch Upload Results</h2><p>'+count+' successful · '+results.filter(r=>r.status==='Failed').length+' failed · '+results.filter(r=>r.status==='Skipped').length+' skipped · '+results.length+'/'+total+' processed</p>'+results.map(r=>{
+ $('result').innerHTML='<h2>'+(restored?'Last Batch Upload Results':'Batch Upload Results')+'</h2>'+(restored?'<p class="muted">Previous upload summary. Current attendance records are in Database.</p>':'')+'<p>'+count+' successful · '+results.filter(r=>r.status==='Failed').length+' failed · '+results.filter(r=>r.status==='Skipped').length+' skipped · '+results.length+'/'+total+' processed</p>'+results.map(r=>{
    const x=r.record;
    return '<div class="block file"><strong>'+escape(r.name)+'</strong> <span class="tag '+(x?'success':'warning')+'">'+escape(r.status)+'</span>'+(x?'<div class="facts"><span>'+escape(x.course)+' · '+escape(x.section)+' · Session '+escape(x.session)+'</span><span>'+dateLabel(x.date)+'</span><span>'+x.total+' students · '+x.present+' present · '+x.absent+' absent</span></div>':'')+(r.message?'<p>'+escape(r.message)+'</p>':'')+(x?.warnings?.length?'<details><summary>Attendance validation warnings ('+x.warnings.length+')</summary><ul>'+x.warnings.map(w=>'<li>'+escape(w)+'</li>').join('')+'</ul></details>':'')+'</div>';
  }).join('');
 }
+function saveBatchResults(results,total,complete){
+ // Store only the rendered upload summary in this browser tab, not the
+ // workbook, student roster, or email drafts. The master remains authoritative.
+ try{sessionStorage.setItem(batchStorageKey,JSON.stringify({results,total,complete}))}
+ catch{/* Storage may be disabled; the server still owns the attendance records. */}
+}
+function restoreBatchResults(){
+ try{
+   const saved=JSON.parse(sessionStorage.getItem(batchStorageKey)||'null');
+   if(!saved||!Array.isArray(saved.results)||!Number.isInteger(saved.total)||saved.total<1||saved.results.length>saved.total)return;
+   renderBatchResults(saved.results,saved.total,true);
+   $('processing').textContent=saved.complete?'Last upload summary restored.':'Previous batch was interrupted. Check Database before retrying unfinished files.';
+ }catch{/* Ignore unavailable or damaged tab storage. */}
+}
+function protectUploadNavigation(event){
+ if(!busy)return;
+ event.preventDefault();
+ event.returnValue='';
+}
+function initHome(){
+ initEmailHistory();
+ restoreBatchResults();
+ return refreshEmailTasks();
+}
 async function uploadBatch(files){
  if(busy||!files.length)return;
- busy=true;$('browse').disabled=true;$('refreshEmailTasks').disabled=true;$('result').hidden=true;$('emailQueue').hidden=true;
+ busy=true;++queueRequest;$('browse').disabled=true;$('refreshEmailTasks').disabled=true;$('result').hidden=true;$('emailQueue').hidden=true;
+ window.addEventListener('beforeunload',protectUploadNavigation);
  const results=[];
+ saveBatchResults(results,files.length,false);
  try{
    for(const file of files){
      $('processing').textContent='Processing '+(results.length+1)+' of '+files.length+': '+file.name+'…';
      try{results.push({name:file.name,...await uploadOne(file)})}
      catch(error){results.push({name:file.name,status:'Failed',message:error.message||'Could not reach the local attendance server.'})}
+     saveBatchResults(results,files.length,results.length===files.length);
      renderBatchResults(results,files.length);
    }
    $('processing').textContent='Batch complete. Review individual file results below.';
    await refreshEmailTasks();
- }finally{busy=false;$('browse').disabled=false;$('refreshEmailTasks').disabled=false;$('file').value=''}
+ }finally{busy=false;window.removeEventListener('beforeunload',protectUploadNavigation);$('browse').disabled=false;$('refreshEmailTasks').disabled=false;$('file').value=''}
 }
 $('refreshEmailTasks').onclick=refreshEmailTasks;
 $('browse').onclick=()=>$('file').click();
@@ -447,4 +478,8 @@ document.addEventListener('click',event=>{
 });
 if(document.querySelector("main").dataset.page==="database"){setupMasterUpload();renderDatabase()}
 
-if(document.querySelector("main").dataset.page==="home")initEmailHistory();
+if(document.querySelector("main").dataset.page==="home"){
+ initHome();
+ // Back/forward cache may restore the old DOM without rerunning scripts.
+ window.addEventListener('pageshow',event=>{if(event.persisted&&!busy){restoreBatchResults();refreshEmailTasks()}});
+}

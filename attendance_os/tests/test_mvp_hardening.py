@@ -60,3 +60,37 @@ def test_cross_origin_mutation_is_rejected(tmp_path):
         assert submit("https://unrelated.example").status_code == 403
         assert client.get("/api/files").json["semesters"] == []
         assert submit("http://localhost").status_code == 201
+
+
+def test_committed_upload_survives_navigation_and_restart(tmp_path):
+    from openpyxl import load_workbook
+    from tests.test_session_imports import export
+    root = tmp_path / "data"
+    with patch("app.ROOT", tmp_path):
+        client = create_app(root).test_client()
+        book = load_workbook(BytesIO(historical_master()))
+        sheet = book["ISOM5510 (L2)"]
+        sheet["B9"] = "100"
+        sheet["G9"] = None
+        del book[REGISTER]
+        content = BytesIO()
+        book.save(content)
+        book.close()
+        content.seek(0)
+        assert client.post("/api/masters", data={
+            "file": (content, "ISOM5510.xlsx"), "semester": SEMESTER,
+        }).status_code == 201
+        response = client.post("/api/upload", data={
+            "file": (BytesIO(export(2, "09/11/2026")), "attendance.xlsx"),
+        })
+        assert response.status_code == 200
+        assert response.json["result"]["absent"] == 1
+        assert client.get("/database").status_code == 200
+        assert client.get("/").status_code == 200
+        assert len(client.get("/api/email-tasks").json["tasks"]) == 1
+        # A new client/application has no browser JS state.
+        restarted = create_app(root).test_client()
+        snapshot = restarted.get("/api/files").json
+        assert snapshot["files"][0]["name"] == "attendance.xlsx"
+        assert snapshot["semesters"][0]["courses"][0]["students"][0]["marks"]["2"] == "Absent"
+        assert len(restarted.get("/api/email-tasks").json["tasks"]) == 1

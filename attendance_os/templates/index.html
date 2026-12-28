@@ -14,7 +14,7 @@
 <div class="drop card" id="drop"><div><h1>Upload Card Reader Files</h1><p class="muted">Select or drop multiple .xlsx files. Each file should contain one session and section.</p></div><button class="primary" id="browse">Browse Files</button><input hidden type="file" id="file" accept=".xlsx" multiple></div>
 <p id="processing" role="status" aria-live="polite"></p>
 <section id="result" class="block card panel" hidden aria-label="File processing result"></section>
-<div class="actions"><button type="button" id="refreshEmailTasks">Load Saved Email Tasks</button></div>
+<div class="actions"><button type="button" id="refreshEmailTasks">Refresh Email Tasks</button></div>
 <p id="emailTaskStatus" role="status" aria-live="polite"></p>
 <div id="emailQueue" hidden>
 <section class="block metrics" id="metrics" aria-label="Email task summary"></section>
@@ -95,7 +95,7 @@
 <dialog id="preview"><div class="row"><h2 id="dialogTitle"></h2><form method="dialog"><button>Close</button></form></div><div id="dialogBody"></div></dialog>
 <div id="feedback" role="status"></div>
 <script defer src="{{ url_for('static', filename='email_threads.js', v='v1-release') }}"></script>
-<script defer src="{{ url_for('static', filename='script.js', v='master-management-1') }}"></script>
+<script defer src="{{ url_for('static', filename='script.js', v='navigation-state-2') }}"></script>
 {% if page == "assistant" %}<script defer src="{{ url_for('static', filename='assistant.js', v='v1-release') }}"></script>{% endif %}
 {% if page == 'policy' %}<script defer src="{{ url_for('static', filename='policy_center.js', v='scope-freeze-1') }}"></script>{% endif %}
 </body>
