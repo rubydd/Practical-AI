@@ -130,8 +130,8 @@ function openEmailPreview(task, expandThread=false){
    '<p class="muted">Send the message in your mail app before marking it as sent.</p>':''):
    '<p>'+escape(task.policy?.review_reason||'The original notice body is unavailable.')+'</p>';
  const title=(task.name||'Student')+' · '+(draft?'Email Preview':'Staff Review / Conversation');
- const undo=task.sent&&!task.archived?'<button data-action="undo" data-id="'+escape(task.id)+'">Undo Sent Status</button>':'';
- openDialog(title,'<p class="muted">'+escape(task.semester||'')+' · '+escape(task.course||'')+' · '+escape(task.section||'')+(task.session?' · Session '+escape(task.session):'')+'</p>'+notice+undo+noticeEvidence(task)+
+ const undo=task.sent&&!task.archived&&!task.review?'<button data-action="undo" data-id="'+escape(task.id)+'">Undo Sent Status</button>':'';
+ openDialog(title,'<p class="muted">'+escape(task.semester||'')+' · '+escape(task.course||'')+' · '+escape(task.section||'')+(task.session?' · Session '+escape(task.session):'')+'</p>'+notice+undo+noticeEvidence(task)+reviewControls(task)+
    '<section class="block mail-thread" aria-label="AI-Assisted Response"><h3>AI-Assisted Response</h3>'+
    '<details '+(expandThread?'open':'')+'><summary>Conversation History</summary><div class="content" data-thread-log></div></details>'+
    '<form class="block" data-thread-reply><label>Paste the student’s reply<textarea name="reply" rows="4" maxlength="5000" required></textarea></label>'+
@@ -142,7 +142,8 @@ function openEmailPreview(task, expandThread=false){
    '<form data-thread-log-sent><label>Subject<input name="subject" maxlength="250" required></label>'+
    '<label>Email body<textarea name="body" rows="4" maxlength="5000" required></textarea></label>'+
    '<div class="actions"><button type="submit">Save Sent Email</button></div></form></div></details></section>');
- const panel=$('dialogBody').querySelector('.mail-thread');
+ bindReviewControls(task);
+ const panel=$('dialogBody').querySelector('.mail-thread[aria-label="AI-Assisted Response"]');
  displayThread(task,panel);
  panel.querySelector('[data-thread-reply]').onsubmit=event=>generateThreadReply(event,task,panel);
  panel.querySelector('[data-thread-log-sent]').onsubmit=event=>{

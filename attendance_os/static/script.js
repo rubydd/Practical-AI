@@ -26,6 +26,7 @@ try{
 catch{storageAvailable=false}
 let busy=false,feedbackTimer,queueRequest=0;
 let queueFilters={semester:'',course:'',search:''};
+let reviewHistory=[], reviewOutcomes={};
 function feedback(message){
  $('feedback').textContent=message;
  clearTimeout(feedbackTimer);
@@ -99,17 +100,17 @@ function warnings(){
 }
 function taskCard(t){
  const flagged=flaggedByPolicy(t), contact=validRecipient(t.email);
- const review=!t.sent&&!sendable(t);
+ const review=t.policy?.action==='manual_review'||(!t.sent&&!sendable(t));
  const button=(label,action,primary=false)=>'<button type="button"'+(primary?' class="primary"':'')+' data-action="'+action+'" data-id="'+escape(t.id)+'">'+label+'</button>';
- let actions=button(hasDraft(t)?'View Email':review?'Review Case':'View Record','view',!t.sent);
- if(t.sent&&!t.archived)actions+=button('Undo','undo');
+ let actions=button(hasDraft(t)?'View Email':review?'Review Case':'View Record',review?'review':'view',review||!t.sent);
+ if(t.sent&&!t.archived&&!review)actions+=button('Undo','undo');
  if(!t.sent&&sendable(t)){
    actions+=(contact?button('Copy Recipient','to'):'')+button('Copy Subject','subject')+button('Copy Email Body','body')+button('Mark as Sent','sent');
  }
- const badge=t.sent?(t.archived?'Completed · Previous upload':'Completed'):review?'Policy Exception':'Ready to Send';
- const reason=review?'<p class="muted">'+escape(t.policy?.review_reason||'Policy draft unavailable.')+'</p>':'';
+ const badge=review?'Policy Exception':t.sent?(t.archived?'Completed · Previous upload':'Completed'):'Ready to Send';
+ const reason=review?'<p class="muted">'+escape(t.policy?.review_reason||'Policy draft unavailable.')+'</p>'+(t.review?.changed?'<p class="warning">Case changed since the previous review. Review again.</p>':''):'';
  const label=notificationLabels[t.policy?.notification_type]||'';
- return '<article class="card task'+(flagged?' flag':'')+'"><div class="row"><h3>'+escape(t.name||'Student')+' <small>· '+escape(t.studentId)+'</small></h3><span class="tag '+(t.sent?'success':(flagged||review)?'warning':'')+'">'+badge+'</span></div><small>'+ (contact?escape(t.email):'Recipient not available — enter manually in Outlook')+'</small><div class="facts"><span>'+escape(t.course)+(t.semester?' · '+escape(t.semester):'')+' · '+escape(t.section)+' · Session '+t.session+'</span><span>'+dateLabel(t.date)+'</span><strong class="'+(flagged?'warning':'')+'">'+t.count+' cumulative absence'+(t.count===1?'':'s')+'</strong>'+ (label?'<span>'+escape(label)+'</span>':'')+'</div>'+reason+'<div class="actions">'+actions+'</div></article>';
+ return '<article class="card task'+(flagged?' flag':'')+'"><div class="row"><h3>'+escape(t.name||'Student')+' <small>· '+escape(t.studentId)+'</small></h3><span class="tag '+(review?'warning':t.sent?'success':flagged?'warning':'')+'">'+badge+'</span></div><small>'+ (contact?escape(t.email):'Recipient not available — enter manually in Outlook')+'</small><div class="facts"><span>'+escape(t.course)+(t.semester?' · '+escape(t.semester):'')+' · '+escape(t.section)+' · Session '+t.session+'</span><span>'+dateLabel(t.date)+'</span><strong class="'+(flagged?'warning':'')+'">'+t.count+' cumulative absence'+(t.count===1?'':'s')+'</strong>'+ (label?'<span>'+escape(label)+'</span>':'')+'</div>'+reason+'<div class="actions">'+actions+'</div></article>';
 }
 function renderEmailMetrics(queueCount=pending().length){
  const sentCount=recordedSentCount(), warned=warnings().length, reviewCount=reviewTasks().length;
@@ -180,7 +181,7 @@ function emptyQueueMessage(reviewCount){
  return reasons.join(' ')||'No attendance notices are ready to send.';
 }
 function reviewTasks(){
- return tasks.filter(t=>!t.sent&&!sendable(t)&&t.policy?.action!=='no_email_required');
+ return tasks.filter(t=>(t.policy?.action==='manual_review'||(!t.sent&&!sendable(t)&&t.policy?.action!=='no_email_required'))&&t.review?.status!=='resolved');
 }
 function filterQueue(records,filters=queueFilters){
  const words=filters.search.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -189,9 +190,10 @@ function filterQueue(records,filters=queueFilters){
    words.every(word=>[t.name,t.studentId,t.email].join(' ').toLowerCase().includes(word)));
 }
 function setFilterOptions(){
- const semesters=[...new Set(tasks.map(t=>t.semester).filter(Boolean))].sort().reverse();
+ const scopes=[...tasks,...reviewHistory.map(group=>group.case)];
+ const semesters=[...new Set(scopes.map(t=>t.semester).filter(Boolean))].sort().reverse();
  if(!semesters.includes(queueFilters.semester))queueFilters.semester='';
- const courses=[...new Set(tasks.filter(t=>!queueFilters.semester||t.semester===queueFilters.semester).map(t=>t.course).filter(Boolean))].sort();
+ const courses=[...new Set(scopes.filter(t=>!queueFilters.semester||t.semester===queueFilters.semester).map(t=>t.course).filter(Boolean))].sort();
  if(!courses.includes(queueFilters.course))queueFilters.course='';
  for(const [id,values,key,label] of [['queueSemester',semesters,'semester','All semesters'],['queueCourse',courses,'course','All courses']]){
    const select=$(id);
@@ -199,7 +201,7 @@ function setFilterOptions(){
    select.value=queueFilters[key];
  }
  if($('queueSearch').value!==queueFilters.search)$('queueSearch').value=queueFilters.search;
- $('queueFilters').hidden=!tasks.length;
+ $('queueFilters').hidden=!scopes.length;
 }
 function persistQueueFilters(){
  try{sessionStorage.setItem(filterStorageKey,JSON.stringify(queueFilters))}catch{}
@@ -238,7 +240,64 @@ function renderHome(){
  $('ready').innerHTML=queue.length?queue.map(taskCard).join(''):'<div class="card empty"><p>'+escape(active&&allReady.length?'No ready emails match these filters.':emptyQueueMessage(allReview.length))+'</p>'+restore+'</div>';
  $('needsReview').hidden=!review.length;
  $('reviewList').innerHTML=review.map(taskCard).join('');
+ renderReviewHistory();
  renderEmailHistory();
+}
+function renderReviewHistory(){
+ const section=$('reviewHistory');
+ if(!section)return;
+ const active=new Map(tasks.map(t=>[t.id,t]));
+ const groups=reviewHistory.map(group=>({...group,case:{...group.case,name:active.get(group.task_id)?.name||''}}));
+ const matching=groups.filter(group=>filterQueue([group.case]).length);
+ section.hidden=!groups.length;
+ $('reviewHistoryLabel').textContent='Exception Review History ('+matching.length+(matching.length!==groups.length?' of '+groups.length:'')+')';
+ $('reviewHistoryList').innerHTML=matching.length?matching.map(group=>{
+   const c=group.case;
+   const state=group.status==='resolved'?'Resolved':group.status==='open'?'Open / changed':'No longer active';
+   const label=c.name?escape(c.name)+' · '+escape(c.studentId):'Student '+escape(c.studentId);
+   const history=group.events.map(event=>'<article class="block"><strong>'+escape(event.action==='resolve'?event.outcome_label:'Reopened')+'</strong><p class="muted">'+escape(new Date(event.recorded_at).toLocaleString('en-GB',{timeZone:'Asia/Hong_Kong'}))+' HKT</p><p class="review-note">'+escape(event.note)+'</p></article>').join('');
+   return '<details class="card"><summary>'+label+' · '+escape(c.course)+' · Session '+escape(c.session)+' · '+state+'</summary><div class="content"><p class="muted">'+escape(c.semester)+' · '+escape(c.section)+' · '+dateLabel(c.date)+'</p>'+history+
+     (group.status==='resolved'?'<div class="actions"><button type="button" data-action="review" data-id="'+escape(group.task_id)+'">View / Reopen Case</button></div>':'')+'</div></details>';
+ }).join(''):'<p class="muted">No review history matches these filters.</p>';
+}
+function reviewControls(task){
+ const review=task.review;
+ if(!review)return '';
+ const resolved=review.status==='resolved';
+ const outcomes=Object.entries(reviewOutcomes).map(([id,label])=>'<option value="'+escape(id)+'">'+escape(label)+'</option>').join('');
+ return '<section class="card panel block review-controls"><h3>'+ (resolved?'Review disposition':'Record Review Outcome')+'</h3>'+
+   (resolved?'<p><strong>'+escape(review.event.outcome_label)+'</strong></p><p class="review-note">'+escape(review.event.note)+'</p>':
+   (review.changed?'<p class="warning">The underlying case changed after an earlier review.</p>':''))+
+   '<form data-review-form class="mail-thread">'+(resolved?'':'<label>Outcome<select name="outcome" required><option value="">Select outcome</option>'+outcomes+'</select></label>')+
+   '<label>'+ (resolved?'Why reopen?':'Brief handling note')+'<textarea name="note" rows="3" maxlength="1000" required placeholder="Record the action or handoff, not sensitive personal details."></textarea></label>'+
+   '<p class="muted">This records staff handling only. It does not change attendance, approve an exemption, clear a warning or send an email.</p>'+
+   '<div class="actions"><button type="submit" class="primary">'+(resolved?'Reopen Case':'Resolve Case')+'</button></div><p data-review-status role="status"></p></form></section>';
+}
+function bindReviewControls(task){
+ const form=$('dialogBody').querySelector('[data-review-form]');
+ if(!form)return;
+ form.onsubmit=async event=>{
+   event.preventDefault();
+   const button=form.querySelector('button'),status=form.querySelector('[data-review-status]');
+   if(button.disabled)return;
+   const action=task.review.status==='resolved'?'reopen':'resolve';
+   const note=form.elements.note.value.trim();
+   if(!note){status.textContent='Enter a brief handling note.';return}
+   button.disabled=true;status.textContent='Saving review…';
+   try{
+     const response=await fetch('/api/reviews',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+       task_id:task.id,semester:task.semester,course:task.course,
+       fingerprint:task.review.fingerprint,revision:task.review.revision,action,
+       outcome:form.elements.outcome?.value||null,note
+     })});
+     const payload=await response.json();
+     if(!response.ok)throw Error(payload.error||'Could not save review.');
+     if($('preview').open&&$('dialogBody').contains(form))$('preview').close();
+     await refreshEmailTasks();
+     feedback(action==='resolve'?'Review resolved and recorded.':'Case reopened.');
+   }catch(error){status.textContent=error.message}
+   finally{button.disabled=false}
+ };
 }
 function showResult(record, duplicate){
  $('result').hidden=false;
@@ -299,7 +358,7 @@ function openDialog(title,body){$('dialogTitle').textContent=title;$('dialogBody
 function showWarnings(){
  const flagged=warnings();
  openDialog('Students Flagged by Attendance Policy',flagged.length?'<div class="table"><table><thead><tr><th>Student</th><th>Course / Semester</th><th>Absences</th><th>Latest Absence</th><th>Action</th></tr></thead><tbody>'+flagged.map(s=>{
-   return '<tr><td>'+escape(s.name)+'</td><td>'+escape(s.course)+'<br><small>'+escape(s.semester||'')+'</small></td><td>'+s.total+'</td><td>'+dateLabel(s.date)+'</td><td>'+(!sendable(s)?'Staff review required':s.sent?'Completed':'Email pending')+'</td></tr>';
+   return '<tr><td>'+escape(s.name)+'</td><td>'+escape(s.course)+'<br><small>'+escape(s.semester||'')+'</small></td><td>'+s.total+'</td><td>'+dateLabel(s.date)+'</td><td>'+(s.review?.status==='resolved'?'Review resolved — warning remains':!sendable(s)?'Staff review required':s.sent?'Completed':'Email pending')+'</td></tr>';
  }).join('')+'</tbody></table></div>':'<p class="empty">No students currently exceed the retrieved policy threshold.</p>');
 }
 async function copy(text){
@@ -416,6 +475,8 @@ async function refreshEmailTasks(){
    if(!response.ok)throw Error('Could not load email tasks. Try again.');
    const payload=await response.json();
    if(requestId!==queueRequest)return;
+   reviewHistory=Array.isArray(payload.review_history)?payload.review_history:[];
+   reviewOutcomes=payload.review_outcomes||{};
    showTasks(payload.tasks);
    if($('setupNotice'))$('setupNotice').hidden=!Array.isArray(payload.courses)||payload.courses.length>0;
    $('emailQueue').hidden=false;
@@ -517,7 +578,7 @@ document.addEventListener('click',event=>{
  const task=(action==='view'&&sent[button.dataset.id])||active;
  if(!task)return;
  const email={to:task.email,subject:task.policy?.subject,body:task.policy?.body};
- if(action==='view'){
+ if(action==='view'||action==='review'){
    openEmailPreview(task);
    return;
  }

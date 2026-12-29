@@ -7,6 +7,7 @@ from zipfile import BadZipFile
 from zoneinfo import ZoneInfo
 import re
 import os
+import sqlite3
 
 from filelock import Timeout
 from flask import Flask, abort, jsonify, render_template, request, send_file, url_for
@@ -22,6 +23,7 @@ from services.database import AttendanceStore, ReplacementRequired, atomic_write
 from services.master_registration import MasterExists, SemesterRequired, register_master
 from services.parser import COURSE, SEMESTER, normalize_semester, read_card_reader, DateFormatConfirmation, semester_options
 from services.task_manager import with_policy_draft
+from services.exception_reviews import ReviewStore, ReviewConflict, OUTCOMES
 
 ROOT = Path(__file__).resolve().parent
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -33,6 +35,7 @@ def create_app(data_dir=None, *, continuous_learning=None):
     directory = Path(data_dir) if data_dir else ROOT / "data"
     template = ROOT / "data" / "excel_templates" / "master.xlsx"
     library = PolicyLibrary(directory, ROOT / "data/policies")
+    reviews = ReviewStore(directory)
     if continuous_learning is None:
         continuous_learning = os.environ.get("ATTENDANCE_CONTINUOUS_LEARNING", "0") == "1"
     app.config["CONTINUOUS_LEARNING"] = bool(continuous_learning)
@@ -399,11 +402,41 @@ def create_app(data_dir=None, *, continuous_learning=None):
     @app.get("/api/email-tasks")
     def email_tasks():
         stores = list(all_stores())
-        response = jsonify(tasks=all_tasks(stores), courses=[
+        tasks, history = reviews.decorate(all_tasks(stores))
+        response = jsonify(tasks=tasks, review_history=history, review_outcomes=OUTCOMES, courses=[
             {"semester": store.semester, "course": store.course} for store in stores
         ])
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.post("/api/reviews")
+    def record_review():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify(error="Choose a current review case."), 400
+        semester, course, task_id = (payload.get(key) for key in ("semester", "course", "task_id"))
+        if (not isinstance(semester, str) or not isinstance(course, str)
+                or not re.fullmatch(r"[A-Z]{2,6}\d{4}[A-Z]?", course)
+                or not isinstance(task_id, str) or len(task_id) > 300):
+            return jsonify(error="Choose a current review case."), 400
+        try:
+            store = store_for(normalize_semester(semester), course)
+            # Lock the authoritative workbook while validating and recording the case.
+            with store.lock:
+                if not store.has_master_source():
+                    raise ReviewConflict("The course is no longer active.")
+                task = next((with_policy_draft(item) for item in store.email_tasks()
+                             if item["id"] == task_id), None)
+                if task is None:
+                    raise ReviewConflict("The attendance case is no longer active.")
+                reviews.record(task, expected_fingerprint=payload.get("fingerprint"),
+                               expected_revision=payload.get("revision"), action=payload.get("action"),
+                               outcome=payload.get("outcome"), note=payload.get("note"))
+        except ReviewConflict as error:
+            return jsonify(error=str(error)), 409
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
+        return jsonify(saved=True), 201, {"Cache-Control": "no-store"}
 
     @app.get("/api/files")
     def files():
@@ -484,6 +517,11 @@ def create_app(data_dir=None, *, continuous_learning=None):
     @app.errorhandler(Timeout)
     def busy(_error):
         return jsonify(error="The master is busy. Try again shortly."), 503
+
+    @app.errorhandler(sqlite3.Error)
+    def review_storage_error(error):
+        app.logger.error("Review database operation failed: %s", type(error).__name__)
+        return jsonify(error="Could not access the local review log. No new review status was confirmed."), 503
 
     @app.errorhandler(OSError)
     def file_error(error):

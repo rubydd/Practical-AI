@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Attendance OS · HKUST MSBA</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='workflow-3') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='exception-review-4') }}">
 
 </head>
 <body>
@@ -28,6 +28,7 @@
 <div id="ready" class="list" aria-live="polite"></div>
 </section>
 <section id="needsReview" class="block" hidden><h2>Needs Staff Review <small id="reviewCount"></small></h2><div id="reviewList" class="list"></div></section>
+<details id="reviewHistory" class="block" hidden><summary id="reviewHistoryLabel">Exception Review History</summary><div class="content"><p class="muted">Recorded staff dispositions are separate from attendance marks and email delivery.</p><div id="reviewHistoryList" class="list"></div></div></details>
 </div>
 <details id="studentEmailHistory" class="block">
   <summary id="historyLabel">Student Email History</summary>
@@ -99,8 +100,8 @@
 </main>
 <dialog id="preview"><div class="row"><h2 id="dialogTitle"></h2><form method="dialog"><button>Close</button></form></div><div id="dialogBody"></div></dialog>
 <div id="feedback" role="status"></div>
-<script defer src="{{ url_for('static', filename='email_threads.js', v='workflow-3') }}"></script>
-<script defer src="{{ url_for('static', filename='script.js', v='workflow-3') }}"></script>
+<script defer src="{{ url_for('static', filename='email_threads.js', v='exception-review-4') }}"></script>
+<script defer src="{{ url_for('static', filename='script.js', v='exception-review-4') }}"></script>
 {% if page == "assistant" %}<script defer src="{{ url_for('static', filename='assistant.js', v='v1-release') }}"></script>{% endif %}
 {% if page == 'policy' %}<script defer src="{{ url_for('static', filename='policy_center.js', v='scope-freeze-1') }}"></script>{% endif %}
 </body>
