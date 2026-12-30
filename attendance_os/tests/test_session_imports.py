@@ -36,6 +36,22 @@ class SessionImports(unittest.TestCase):
         with self.assertRaises(ReplacementRequired): self.store.import_file(changed,'s2-new.xlsx')
         self.store.import_file(changed,'s2-new.xlsx',replace_id=result['id'])
         self.assertEqual(self.store.snapshot()['students'][0]['absences'],1)
+    def test_partial_export_discloses_missing_roster_coverage(self):
+        from openpyxl import load_workbook
+        book=load_workbook(self.store.master)
+        book["L2"]["B10"]="200"
+        book["L2"]["C10"]="Omitted Synthetic Student"
+        book.save(self.store.master)
+        book.close()
+        result, _, _ = self.store.import_file(export(2,"09/11/2026"),"partial.xlsx")
+        self.assertTrue(any("Partial roster export: 1 of 2" in w for w in result["warnings"]))
+        snapshot=self.store.snapshot()
+        section=snapshot["semesters"][0]["courses"][0]["sessions"][1]["sections"][0]
+        self.assertEqual((section["registered_students"],section["recorded_students"],section["unrecorded_students"]),(2,1,1))
+        omitted=next(student for student in snapshot["students"] if student["id"]=="200")
+        self.assertEqual(omitted["absences"],0)
+        self.assertNotIn(2,omitted["marks"])
+        self.assertEqual([task["studentId"] for task in self.store.email_tasks()],["100"])
     def test_sequential(self):
         self.store.import_file(export(2,'09/11/2026'),'s2.xlsx'); self.store.import_file(export(5,'30/11/2026'),'s5.xlsx')
         self.assertEqual(len(self.store.snapshot()['files']),2)

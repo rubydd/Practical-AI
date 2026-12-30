@@ -13,7 +13,7 @@ from openpyxl import load_workbook
 
 from .attendance import SECTIONS, apply_attendance, class_col_letters, course_attendance, section_sheets
 from .email_tasks import absence_tasks
-from .parser import COURSE, SEMESTER, read_card_reader
+from .parser import COURSE, SEMESTER, read_card_reader, norm_id
 
 REGISTER = "_Attendance Imports"
 FIELDS = ("id", "name", "course", "session", "section", "date", "uploaded", "total", "present", "absent")
@@ -177,9 +177,17 @@ class AttendanceStore:
         sessions = []
         for session in range(1, len(class_col_letters()) + 1):
             by_section = {row["section"]: row for row in files if row["session"] == session}
+            sections = []
+            for section in SECTIONS:
+                if section not in registered_sections:
+                    continue
+                roster = [student for student in students if section in student["sections"]]
+                recorded = sum(session in student["section_marks"].get(section, {}) for student in roster)
+                sections.append({"name": section, "upload": by_section.get(section),
+                                 "registered_students": len(roster), "recorded_students": recorded,
+                                 "unrecorded_students": len(roster) - recorded})
             sessions.append({"number": session, "recorded_sections": len(by_section),
-                             "sections": [{"name": section, "upload": by_section.get(section)}
-                                          for section in SECTIONS if section in registered_sections]})
+                             "sections": sections})
         course = {"code": self.course, "sessions": sessions, "students": students}
         return {"files": files, "students": students, "semesters": [{"name": self.semester, "courses": [course]}]}
 
@@ -203,6 +211,13 @@ class AttendanceStore:
             try:
                 prior = records(book)
                 import_warnings = list(attendance.warnings)
+                roster = section_sheets(book, self.course).get(attendance.section)
+                if roster is not None:
+                    registered = sum(bool(norm_id(row[1])) for row in
+                                     roster.iter_rows(min_row=9, max_col=2, values_only=True))
+                    included = len(attendance.students)
+                    if included < registered:
+                        import_warnings.append(f"Partial roster export: {included} of {registered} registered students included. Missing rows were not treated as absences. Check master coverage.")
                 def result(item):
                     return {**item, "semester": attendance.semester, "event_id": attendance.event_id,
                             "warnings": import_warnings}

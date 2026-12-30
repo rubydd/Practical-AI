@@ -255,7 +255,11 @@ function renderReviewHistory(){
    const c=group.case;
    const state=group.status==='resolved'?'Resolved':group.status==='open'?'Open / changed':'No longer active';
    const label=c.name?escape(c.name)+' · '+escape(c.studentId):'Student '+escape(c.studentId);
-   const history=group.events.map(event=>'<article class="block"><strong>'+escape(event.action==='resolve'?event.outcome_label:'Reopened')+'</strong><p class="muted">'+escape(new Date(event.recorded_at).toLocaleString('en-GB',{timeZone:'Asia/Hong_Kong'}))+' HKT</p><p class="review-note">'+escape(event.note)+'</p></article>').join('');
+   const history=group.events.map(event=>{
+     const snapshot=event.case||c;
+     const context=[snapshot.section,snapshot.date,snapshot.count!=null?snapshot.count+' cumulative absences':null,snapshot.reason].filter(Boolean).map(escape).join(' · ');
+     return '<article class="block"><strong>'+escape(event.action==='resolve'?event.outcome_label:'Reopened')+'</strong><p class="muted">'+escape(new Date(event.recorded_at).toLocaleString('en-GB',{timeZone:'Asia/Hong_Kong'}))+' HKT</p><p class="muted">'+context+'</p><p class="review-note">'+escape(event.note)+'</p></article>';
+   }).join('');
    return '<details class="card"><summary>'+label+' · '+escape(c.course)+' · Session '+escape(c.session)+' · '+state+'</summary><div class="content"><p class="muted">'+escape(c.semester)+' · '+escape(c.section)+' · '+dateLabel(c.date)+'</p>'+history+
      (group.status==='resolved'?'<div class="actions"><button type="button" data-action="review" data-id="'+escape(group.task_id)+'">View / Reopen Case</button></div>':'')+'</div></details>';
  }).join(''):'<p class="muted">No review history matches these filters.</p>';
@@ -318,9 +322,10 @@ function attendanceTable(roster,sessions){
 }
 function renderSection(section,scope){
  const r=section.upload;
- if(!r)return '<div class="file"><strong>'+escape(section.name)+'</strong> <span class="muted">Not recorded</span></div>';
+ const coverage=section.registered_students!=null?'<p class="'+(section.unrecorded_students?'warning':'muted')+'">'+section.recorded_students+'/'+section.registered_students+' roster students marked'+(section.unrecorded_students?' · '+section.unrecorded_students+' unrecorded':'')+'</p>':'';
+ if(!r)return '<div class="file"><strong>'+escape(section.name)+'</strong> <span class="muted">No session file uploaded</span>'+coverage+'</div>';
  const download=r.original_available?'<a class="download" href="/api/download/original/'+encodeURIComponent(r.id)+scope+'">Download Original File</a>':'<span class="muted">Original file unavailable</span>';
- return '<div class="row file"><div><strong>'+escape(section.name)+' · '+dateLabel(r.date)+'</strong><div class="facts"><span>'+r.total+' total students</span><span>'+r.present+' present</span><span>'+r.absent+' absent</span></div><span>'+escape(r.name)+'</span></div>'+download+'</div>';
+ return '<div class="row file"><div><strong>'+escape(section.name)+' · '+dateLabel(r.date)+'</strong><div class="facts"><span>'+r.total+' students in export</span><span>'+r.present+' present</span><span>'+r.absent+' absent</span></div><span>'+escape(r.name)+'</span>'+coverage+'</div>'+download+'</div>';
 }
 function renderMasterSection(name,roster,sessions){
  const students=roster.filter(student=>student.sections.includes(name)).map(student=>{
@@ -333,7 +338,7 @@ function renderMasterSection(name,roster,sessions){
 function renderSession(session,scope){
  const count=session.recorded_sections;
  const download=count?'<div class="actions"><a class="download" href="/api/download/session/'+session.number+scope+'">Download Session Records</a></div>':'';
- return '<details class="session"><summary>Session '+session.number+' <span class="muted">· '+count+' of '+session.sections.length+' sections recorded</span></summary><div class="content">'+session.sections.map(section=>renderSection(section,scope)).join('')+download+'</div></details>';
+ return '<details class="session"><summary>Session '+session.number+' <span class="muted">· '+count+' of '+session.sections.length+' sections uploaded</span></summary><div class="content">'+session.sections.map(section=>renderSection(section,scope)).join('')+download+'</div></details>';
 }
 function renderCourse(course,semester){
  const roster=course.students;

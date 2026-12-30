@@ -392,12 +392,13 @@ def create_app(data_dir=None, *, continuous_learning=None):
         if request.form.get("defer_tasks") == "1":
             return jsonify(result=result, duplicate=duplicate, replaced=replaced)
         try:
-            tasks = all_tasks()
-        except (OSError, Timeout, ValueError):
+            tasks, history = reviews.decorate(all_tasks())
+        except (OSError, Timeout, ValueError, sqlite3.Error):
             app.logger.exception("Attendance saved but email tasks could not be loaded")
             return jsonify(result=result, duplicate=duplicate, replaced=replaced,
                            tasks_error="Attendance is saved. Refresh email tasks to try again.")
-        return jsonify(result=result, duplicate=duplicate, replaced=replaced, tasks=tasks)
+        return jsonify(result=result, duplicate=duplicate, replaced=replaced, tasks=tasks,
+                       review_history=history, review_outcomes=OUTCOMES)
 
     @app.get("/api/email-tasks")
     def email_tasks():

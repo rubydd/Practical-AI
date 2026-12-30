@@ -76,6 +76,25 @@ class ExceptionReviews(unittest.TestCase):
             self.assertEqual(current()["review"]["status"], "resolved")
             self.assertEqual(next(t for t in queue()["tasks"] if t["session"] == 5)["review"]["status"], "open")
 
+            # Earlier evidence can change without changing the cumulative count.
+            # A new file digest for session 1 must reopen the session-4 review.
+            earlier = load_workbook(BytesIO(reader("ISOM5510", 1)))
+            earlier.active["D2"] = "corrected-earlier-event-id"
+            earlier_data = BytesIO()
+            earlier.save(earlier_data)
+            earlier.close()
+            conflict = upload(1, earlier_data.getvalue())
+            self.assertEqual(conflict.status_code, 409)
+            replaced = upload(1, earlier_data.getvalue(), replace_id=conflict.json["existing"]["id"],
+                              defer_tasks="0")
+            self.assertEqual(replaced.status_code, 200)
+            self.assertEqual(current()["count"], 4)
+            self.assertEqual(current()["review"]["status"], "open")
+            self.assertTrue(current()["review"]["changed"])
+            from_upload = next(t for t in replaced.json["tasks"] if t["session"] == 4)
+            self.assertEqual(from_upload["review"], current()["review"])
+            self.assertEqual(post(current()).status_code, 201)
+
             # Replace the source with changed metadata; the still-absent case reopens.
             book = load_workbook(BytesIO(reader("ISOM5510", 4)))
             book.active["D2"] = "corrected-event-id"
@@ -96,5 +115,5 @@ class ExceptionReviews(unittest.TestCase):
             self.assertFalse(any(t["session"] == 4 for t in queue()["tasks"]))
             history = queue()["review_history"][0]
             self.assertEqual(history["status"], "no_longer_active")
-            self.assertEqual(len(history["events"]), 3)
+            self.assertEqual(len(history["events"]), 4)
             self.assertEqual(post(resolved, action="reopen").status_code, 409)

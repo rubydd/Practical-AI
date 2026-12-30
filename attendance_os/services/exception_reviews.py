@@ -23,7 +23,7 @@ def is_review_case(task):
 def fingerprint(task):
     # A later session does not invalidate a disposition for an earlier session.
     # A replacement import, changed cumulative marks/conflicts or policy does.
-    keys = ("id", "legacyId", "date", "count", "attendance_conflicts", "data_review_reason")
+    keys = ("id", "legacyId", "date", "count", "attendance_conflicts", "data_review_reason", "review_evidence")
     payload = {key: task.get(key) for key in keys}
     payload["policy"] = task.get("policy", {})
     return sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -107,6 +107,7 @@ class ReviewStore:
         case = {key: task.get(key) for key in ("id", "studentId", "semester", "course",
                                               "section", "session", "date", "count")}
         # Keep local identifiers, not email addresses or correspondence.
+        case["evidence"] = task.get("review_evidence", [])
         case["reason"] = task.get("policy", {}).get("review_reason")
         db = self._connect()
         try:
