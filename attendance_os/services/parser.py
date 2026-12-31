@@ -144,8 +144,8 @@ def read_card_reader(content, date_format=None, archived_date=None):
                 raise ValueError(f"Row {number}: Event Name must identify the course and section L1, L2 or L3.")
             course, section = re.sub(r"\s+", "", match[1]).upper(), match[2].upper()
             session = norm_id(row[6])
-            if not re.fullmatch(r"[1-7]", session):
-                raise ValueError(f"Row {number} must contain a session number from 1 to 7.")
+            if not re.fullmatch(r"[1-8]", session):
+                raise ValueError(f"Row {number} must contain a session number from 1 to 8.")
             event_id = norm_id(row[3])
             if not event_id:
                 raise ValueError(f"Row {number} has no Event ID in column D.")

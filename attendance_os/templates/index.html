@@ -4,25 +4,33 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Attendance OS · HKUST MSBA</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='semester-picker-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='work-queue-1') }}">
 
 </head>
 <body>
-<header><div class="bar"><div class="brand">Attendance OS<small>HKUST MSBA Program Office</small></div><nav aria-label="Main navigation"><a href="/" {% if page == "home" %}aria-current="page"{% endif %}>Home</a><a href="/database" {% if page == "database" %}aria-current="page"{% endif %}>Database</a>{% if continuous_learning %}<a href="/policy-center" {% if page == "policy" %}aria-current="page"{% endif %}>Policy Center</a>{% endif %}</nav></div></header>
+<header><div class="bar"><div class="brand">Attendance OS<small>HKUST MSBA Program Office</small></div><nav aria-label="Main navigation"><a href="/" {% if page == "home" %}aria-current="page"{% endif %}>Work Queue</a><a href="/database" {% if page == "database" %}aria-current="page"{% endif %}>Attendance Records</a><a href="/students" {% if page == "students" %}aria-current="page"{% endif %}>Student Cases</a>{% if continuous_learning %}<a href="/policy-center" {% if page == "policy" %}aria-current="page"{% endif %}>Policy Center</a>{% endif %}</nav></div></header>
 <main data-page="{{ page }}" data-continuous-learning="{{ '1' if continuous_learning else '0' }}">
 <section id="home" aria-label="Home" {% if page != "home" %}hidden{% endif %}>
-<div class="drop card" id="drop"><div><h1>Upload Card Reader Files</h1><p class="muted">Select or drop multiple .xlsx files. Each file should contain one session and section.</p></div><button class="primary" id="browse">Browse Files</button><input hidden type="file" id="file" accept=".xlsx" multiple></div>
+<h1>Work Queue</h1><div class="drop card block" id="drop"><div><h2>Upload Card Reader Files</h2><p class="muted">Select or drop multiple .xlsx files. Each file should contain one session and section.</p></div><button class="primary" id="browse">Browse Files</button><input hidden type="file" id="file" accept=".xlsx" multiple></div>
+<div id="setupNotice" class="card panel block" hidden><h2>Set up your first course</h2><p class="muted">Register the course Master Excel before importing Card Reader files.</p><div class="actions"><a class="download primary" href="/database">Add a Course Master</a></div></div>
 <p id="processing" role="status" aria-live="polite"></p>
 <section id="result" class="block card panel" hidden aria-label="File processing result"></section>
-<div class="actions"><button type="button" id="refreshEmailTasks">Load Saved Email Tasks</button></div>
+<div class="actions"><button type="button" id="refreshEmailTasks">Refresh Work Queue</button></div>
 <p id="emailTaskStatus" role="status" aria-live="polite"></p>
 <div id="emailQueue" hidden>
-<section class="block metrics" id="metrics" aria-label="Email task summary"></section>
+<section class="block metrics" id="metrics" aria-label="All courses work summary"></section>
+<p id="workStatus" class="muted" role="status" aria-live="polite"></p>
+<section id="queueFilters" class="card panel block" hidden aria-label="Filter work items">
+  <div class="queue-filters"><label>Semester<select id="queueSemester"><option value="">All semesters</option></select></label><label>Course<select id="queueCourse"><option value="">All courses</option></select></label><label>Student<input type="search" id="queueSearch" placeholder="Name or student ID"></label><button type="button" id="resetQueueFilters">Clear filters</button></div>
+  <p id="queueFilterStatus" class="muted" role="status"></p>
+</section>
+<section id="dataWork" class="block" hidden><h2>Waiting for Data / Coverage <small id="dataWorkCount"></small></h2><p class="muted">Open evidence gaps for sessions with at least one uploaded section. Verify the timetable before interpreting a missing export.</p><div id="dataWorkList" class="list"></div></section>
+<section id="needsReview" class="block" hidden><h2>Needs Staff Review <small id="reviewCount"></small></h2><div id="reviewList" class="list"></div></section>
 <section class="block">
-<div class="row"><h2>Ready-to-Send Emails</h2><button type="button" id="reviewSentStatus" hidden>Review Sent Status</button></div>
+<div class="row"><h2>Ready-to-Send Emails <small id="readyCount"></small></h2><button type="button" id="reviewSentStatus" hidden>Review Sent Status</button></div>
 <div id="ready" class="list" aria-live="polite"></div>
 </section>
-<section id="needsReview" class="block" hidden><h2>Policy Exceptions — No Draft Available</h2><div id="reviewList" class="list"></div></section>
+<details id="reviewHistory" class="block" hidden><summary id="reviewHistoryLabel">Exception Review History</summary><div class="content"><p class="muted">Recorded staff dispositions are separate from attendance marks and email delivery.</p><div id="reviewHistoryList" class="list"></div></div></details>
 </div>
 <details id="studentEmailHistory" class="block">
   <summary id="historyLabel">Student Email History</summary>
@@ -39,7 +47,7 @@
 </details>
 </section>
 <section id="database" aria-label="Database" {% if page != "database" %}hidden{% endif %}>
-<h1>Database</h1>
+<h1>Attendance Records</h1>
 <div class="drop card block" id="masterDrop">
   <div><h2>Add a Course</h2><p class="muted">Drop the course Master Excel file here.</p></div>
   <button class="primary" id="masterBrowse">Browse Master Files</button>
@@ -61,6 +69,19 @@
 <p id="masterStatus" role="status" aria-live="polite"></p>
 <div id="records" class="block" aria-live="polite"></div>
 </section>
+{% if page == "students" %}
+<section aria-label="Student Cases">
+<div class="row"><h1>Student Cases</h1><a class="download" href="/">Back to Work Queue</a></div>
+<form id="studentSearchForm" class="card panel block">
+<label for="studentSearch">Search registered students</label>
+<div class="student-search-row"><input id="studentSearch" type="search" autocomplete="off" minlength="2" maxlength="80" required placeholder="Name, student ID or email"><button class="primary" type="submit">Search</button></div>
+<p id="studentSearchStatus" role="status" aria-live="polite"></p>
+<div id="studentSearchResults" class="list"></div>
+</form>
+<p id="studentProfileStatus" role="status" aria-live="polite"></p>
+<section id="studentProfile" class="block" hidden></section>
+</section>
+{% endif %}
 {% if page == "policy" %}
 <section aria-label="Policy Center" class="policy-center">
   <h1>Policy Center</h1>
@@ -94,8 +115,9 @@
 </main>
 <dialog id="preview"><div class="row"><h2 id="dialogTitle"></h2><form method="dialog"><button>Close</button></form></div><div id="dialogBody"></div></dialog>
 <div id="feedback" role="status"></div>
-<script defer src="{{ url_for('static', filename='email_threads.js', v='v1-release') }}"></script>
-<script defer src="{{ url_for('static', filename='script.js', v='master-management-1') }}"></script>
+<script defer src="{{ url_for('static', filename='email_threads.js', v='work-queue-1') }}"></script>
+<script defer src="{{ url_for('static', filename='script.js', v='work-queue-1') }}"></script>
+{% if page == "students" %}<script defer src="{{ url_for('static', filename='students.js', v='work-queue-1') }}"></script>{% endif %}
 {% if page == "assistant" %}<script defer src="{{ url_for('static', filename='assistant.js', v='v1-release') }}"></script>{% endif %}
 {% if page == 'policy' %}<script defer src="{{ url_for('static', filename='policy_center.js', v='scope-freeze-1') }}"></script>{% endif %}
 </body>

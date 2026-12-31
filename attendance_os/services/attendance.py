@@ -15,10 +15,14 @@ MASTER_ABSENCE_COL = "N"
 SECTIONS = ("L1", "L2", "L3")
 
 
-def class_col_letters():
+def class_col_letters(sheet=None):
     start = column_index_from_string(MASTER_FIRST_CLASS_COL)
-    end = column_index_from_string(MASTER_LAST_CLASS_COL)
+    end = column_index_from_string("N" if sheet is not None and sheet["N5"].value == "Class 8" else MASTER_LAST_CLASS_COL)
     return [get_column_letter(i) for i in range(start, end + 1)]
+
+
+def absence_col(sheet):
+    return "O" if len(class_col_letters(sheet)) == 8 else MASTER_ABSENCE_COL
 
 
 def section_sheets(workbook, course):
@@ -40,9 +44,11 @@ def find_session_sheet(workbook, section, course=COURSE):
     return sheet
 
 
-def apply_attendance(workbook, attendance, previous=None):
+def apply_attendance(workbook, attendance, previous=None, exclude_ids=()):
     sheet = find_session_sheet(workbook, attendance.section, attendance.course)
-    letters = class_col_letters()
+    letters = class_col_letters(sheet)
+    if attendance.session not in range(1, len(letters)+1):
+        raise ValueError("This Master does not contain the selected session.")
     col = letters[attendance.session - 1]
     if sheet[f"{col}{MASTER_CLASS_ROW}"].value != f"Class {attendance.session}":
         raise ValueError("The master does not have the expected class column.")
@@ -53,7 +59,7 @@ def apply_attendance(workbook, attendance, previous=None):
             if sid in roster:
                 raise ValueError(f"The master contains a duplicate Student ID in {attendance.section}.")
             roster[sid] = row
-    missing = sum(student.id not in roster for student in attendance.students)
+    missing = sum(student.id not in roster and student.id not in exclude_ids for student in attendance.students)
     if missing:
         raise ValueError(f"{missing} Student ID(s) are missing from the {attendance.section} master roster. Update the approved roster first.")
 
@@ -63,8 +69,8 @@ def apply_attendance(workbook, attendance, previous=None):
     if saved_date is not None and saved_date != expected_date:
         raise ValueError("The event date conflicts with the existing master session date.")
 
-    old_marks = {student.id: "Y" if student.present else "N" for student in previous.students} if previous else {}
-    new_marks = {student.id: "Y" if student.present else "N" for student in attendance.students}
+    old_marks = {student.id: "Y" if student.present else "N" for student in previous.students if student.id not in exclude_ids} if previous else {}
+    new_marks = {student.id: "Y" if student.present else "N" for student in attendance.students if student.id not in exclude_ids}
     if saved_date != attendance.date:
         date_cell.value = datetime.combine(attendance.date, datetime.min.time())
     for sid in old_marks.keys() | new_marks.keys():
@@ -77,7 +83,7 @@ def apply_attendance(workbook, attendance, previous=None):
         if cell.value not in allowed or cell.data_type == "f":
             raise ValueError(f"An existing attendance mark conflicts at {cell.coordinate}. Review the master first.")
         cell.value = mark
-        total = sheet[f"{MASTER_ABSENCE_COL}{row}"]
+        total = sheet[f"{absence_col(sheet)}{row}"]
         if total.data_type != "f":
             total.value = sum(sheet[f"{letter}{row}"].value == "N" for letter in letters)
 
@@ -85,7 +91,7 @@ def apply_attendance(workbook, attendance, previous=None):
 def course_attendance(workbook, course=COURSE):
     students = {}
     for section, sheet in section_sheets(workbook, course).items():
-        for row in sheet.iter_rows(min_row=9, max_col=14, values_only=True):
+        for row in sheet.iter_rows(min_row=9, max_col=15, values_only=True):
             sid = norm_id(row[1])
             if not sid:
                 continue
@@ -93,8 +99,8 @@ def course_attendance(workbook, course=COURSE):
                                                "sections": [], "marks": {}, "section_marks": {}})
             if section not in student["sections"]:
                 student["sections"].append(section)
-            marks = {i: {"Y": "Present", "N": "Absent"}[mark]
-                     for i, mark in enumerate(row[6:13], 1) if mark in ("Y", "N")}
+            marks = {i: {"Y": "Present", "N": "Absent", "T": "Present"}[mark]
+                     for i, mark in enumerate(row[6:6+len(class_col_letters(sheet))], 1) if mark in ("Y", "N", "T")}
             student["section_marks"][section] = marks
             # Merge only after all sections have been examined.
     for student in students.values():

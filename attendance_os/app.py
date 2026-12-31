@@ -7,6 +7,7 @@ from zipfile import BadZipFile
 from zoneinfo import ZoneInfo
 import re
 import os
+import sqlite3
 
 from filelock import Timeout
 from flask import Flask, abort, jsonify, render_template, request, send_file, url_for
@@ -22,6 +23,9 @@ from services.database import AttendanceStore, ReplacementRequired, atomic_write
 from services.master_registration import MasterExists, SemesterRequired, register_master
 from services.parser import COURSE, SEMESTER, normalize_semester, read_card_reader, DateFormatConfirmation, semester_options
 from services.task_manager import with_policy_draft
+from services.exception_reviews import ReviewStore, ReviewConflict, OUTCOMES
+from services.access_control import install_access_gate
+from services.work_queue import data_work
 
 ROOT = Path(__file__).resolve().parent
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -33,10 +37,12 @@ def create_app(data_dir=None, *, continuous_learning=None):
     directory = Path(data_dir) if data_dir else ROOT / "data"
     template = ROOT / "data" / "excel_templates" / "master.xlsx"
     library = PolicyLibrary(directory, ROOT / "data/policies")
+    reviews = ReviewStore(directory)
     if continuous_learning is None:
         continuous_learning = os.environ.get("ATTENDANCE_CONTINUOUS_LEARNING", "0") == "1"
     app.config["CONTINUOUS_LEARNING"] = bool(continuous_learning)
     knowledge = LearnedKnowledge(directory) if continuous_learning else None
+    public_origin = install_access_gate(app)
 
     @app.context_processor
     def feature_flags():
@@ -44,6 +50,12 @@ def create_app(data_dir=None, *, continuous_learning=None):
 
     @app.before_request
     def guard_paused_features():
+        # A third-party website must not submit a local attendance workbook.
+        # Same-origin browser requests and local CLI/test clients remain supported.
+        if request.method in ("POST", "PATCH", "DELETE"):
+            origin = request.headers.get("Origin")
+            if origin and origin != (public_origin or request.host_url.rstrip("/")):
+                return jsonify(error="Cross-origin requests are not allowed."), 403
         if not continuous_learning and (
             request.path.startswith("/api/policy/")
             or request.path in ("/policy-center", "/api/policy", "/api/assistant/guidance")
@@ -83,8 +95,9 @@ def create_app(data_dir=None, *, continuous_learning=None):
             if semester_folder(semester) == semester_dir and path.name == f"{course}_Master.xlsx":
                 yield store_for(semester, course)
 
-    def all_tasks():
-        return [with_policy_draft(task) for store in all_stores() for task in store.email_tasks()]
+    def all_tasks(stores=None):
+        return [with_policy_draft(task) for store in (all_stores() if stores is None else stores)
+                for task in store.email_tasks()]
 
     def uploaded_workbook():
         file = request.files.get("file")
@@ -106,6 +119,10 @@ def create_app(data_dir=None, *, continuous_learning=None):
     def database():
         today = datetime.now(ZoneInfo("Asia/Hong_Kong")).date()
         return render_template("database.html", page="database", semesters=semester_options(today))
+
+    @app.get("/students")
+    def students_page():
+        return render_template("index.html", page="students"), {"Cache-Control": "no-store"}
 
     @app.get("/assistant")
     def assistant():
@@ -140,6 +157,38 @@ def create_app(data_dir=None, *, continuous_learning=None):
         if context is None:
             return assistant_response({"error": "The selected student is no longer in this master."}, 404)
         return assistant_response({"context": context})
+
+    @app.post("/api/students/search")
+    def global_student_search():
+        payload = request.get_json(silent=True)
+        query = payload.get("query") if isinstance(payload, dict) else None
+        if not isinstance(query, str) or not 2 <= len(query.strip()) <= 80:
+            return assistant_response({"error": "Enter at least two characters of a name, ID or email."}, 400)
+        matches = search_students(all_stores(), query.strip(), limit=51)
+        return assistant_response({"students": matches[:50], "more": len(matches)>50})
+
+    @app.post("/api/students/profile")
+    def student_profile():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return assistant_response({"error": "Choose a student and course."}, 400)
+        try:
+            semester, course, sid = payload.get("semester"), payload.get("course"), payload.get("student_id")
+            if not isinstance(semester, str) or not isinstance(course, str) or not isinstance(sid, str) or not re.fullmatch(r"[A-Z]{2,6}\d{4}[A-Z]?", course) or not 1 <= len(sid.strip()) <= 80:
+                raise ValueError("Choose a student and course.")
+            store = store_for(normalize_semester(semester), course)
+            with store.lock:
+                context = student_context(store, sid, include_profile=True)
+                if context is None:
+                    return assistant_response({"error": "Student is not in this course master."}, 404)
+                tasks, history = reviews.decorate([with_policy_draft(t) for t in store.email_tasks() if t["studentId"] == sid])
+            scoped_history = [h for h in history if h["case"].get("studentId")==sid and
+                              h["case"].get("course")==course and h["case"].get("semester")==store.semester]
+            enrollments = search_students(all_stores(), sid, limit=None, exact=True)
+            return assistant_response({"context":context, "tasks":tasks, "review_history":scoped_history,
+                                       "review_outcomes":OUTCOMES,"enrollments":enrollments})
+        except ValueError as error:
+            return assistant_response({"error": str(error)}, 400)
 
     def assistant_messages(payload):
         messages = payload.get("messages") if isinstance(payload, dict) else None
@@ -363,6 +412,22 @@ def create_app(data_dir=None, *, continuous_learning=None):
             store.archive_course()
         return jsonify(course=store.course, semester=store.semester)
 
+    @app.post("/api/transfers")
+    def record_transfer():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify(error="Choose a transfer case."), 400
+        semester, course = payload.get("semester"), payload.get("course")
+        if not isinstance(semester, str) or not isinstance(course, str) or not re.fullmatch(r"[A-Z]{2,6}\d{4}[A-Z]?", course):
+            return jsonify(error="Choose a registered semester and course."), 400
+        try:
+            store = store_for(normalize_semester(semester), course)
+            store.record_transfer(payload.get("student_id"), payload.get("target"), payload.get("sessions"),
+                                  payload.get("note"), payload.get("action", "approve"))
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
+        return jsonify(saved=True), 201
+
     @app.post("/api/upload")
     def upload():
         try:
@@ -377,19 +442,62 @@ def create_app(data_dir=None, *, continuous_learning=None):
                            previous_tasks=conflict.previous_tasks), 409
         except ValueError as error:
             return jsonify(error=str(error)), 400
+        # The batch UI refreshes the complete queue once after the last file.
+        # Keep the original response contract for other API clients.
+        if request.form.get("defer_tasks") == "1":
+            return jsonify(result=result, duplicate=duplicate, replaced=replaced)
         try:
-            tasks = all_tasks()
-        except (OSError, Timeout, ValueError):
+            tasks, history = reviews.decorate(all_tasks())
+        except (OSError, Timeout, ValueError, sqlite3.Error):
             app.logger.exception("Attendance saved but email tasks could not be loaded")
             return jsonify(result=result, duplicate=duplicate, replaced=replaced,
                            tasks_error="Attendance is saved. Refresh email tasks to try again.")
-        return jsonify(result=result, duplicate=duplicate, replaced=replaced, tasks=tasks)
+        return jsonify(result=result, duplicate=duplicate, replaced=replaced, tasks=tasks,
+                       review_history=history, review_outcomes=OUTCOMES)
 
     @app.get("/api/email-tasks")
     def email_tasks():
-        response = jsonify(tasks=all_tasks())
+        stores = list(all_stores())
+        work, raw_tasks = [], []
+        for store in stores:
+            with store.lock:
+                raw_tasks.extend(store.email_tasks())
+                work.extend(data_work(store._snapshot(include_originals=False)))
+        tasks, history = reviews.decorate([with_policy_draft(t) for t in raw_tasks])
+        response = jsonify(tasks=tasks, data_work=work, review_history=history, review_outcomes=OUTCOMES, courses=[
+            {"semester": store.semester, "course": store.course} for store in stores
+        ])
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.post("/api/reviews")
+    def record_review():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify(error="Choose a current review case."), 400
+        semester, course, task_id = (payload.get(key) for key in ("semester", "course", "task_id"))
+        if (not isinstance(semester, str) or not isinstance(course, str)
+                or not re.fullmatch(r"[A-Z]{2,6}\d{4}[A-Z]?", course)
+                or not isinstance(task_id, str) or len(task_id) > 300):
+            return jsonify(error="Choose a current review case."), 400
+        try:
+            store = store_for(normalize_semester(semester), course)
+            # Lock the authoritative workbook while validating and recording the case.
+            with store.lock:
+                if not store.has_master_source():
+                    raise ReviewConflict("The course is no longer active.")
+                task = next((with_policy_draft(item) for item in store.email_tasks()
+                             if item["id"] == task_id), None)
+                if task is None:
+                    raise ReviewConflict("The attendance case is no longer active.")
+                reviews.record(task, expected_fingerprint=payload.get("fingerprint"),
+                               expected_revision=payload.get("revision"), action=payload.get("action"),
+                               outcome=payload.get("outcome"), note=payload.get("note"))
+        except ReviewConflict as error:
+            return jsonify(error=str(error)), 409
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
+        return jsonify(saved=True), 201, {"Cache-Control": "no-store"}
 
     @app.get("/api/files")
     def files():
@@ -414,28 +522,42 @@ def create_app(data_dir=None, *, continuous_learning=None):
     @app.get("/api/download/session/<int:session>")
     def attendance_csv(session=None):
         store = requested_store()
-        if session is not None and session not in range(1, 8):
+        if session is not None and session not in range(1, 9):
             abort(404)
+        with store.lock:
+            return export_attendance_csv(store, session)
+
+    def export_attendance_csv(store, session):
         snapshot = store.snapshot()
-        sessions = [session] if session else list(range(1, 8))
+        course = snapshot["semesters"][0]["courses"][0]
+        available = [s["number"] for s in course["sessions"]]
+        if session is not None and session not in available:
+            abort(404)
+        sessions = [session] if session else available
+        transfer_map = {(r["student_id"], r["session"]): r["status"] for r in course.get("transfers", [])}
         output = StringIO()
         writer = csv.writer(output)
         writer.writerow(["Student ID", "Student Name", *(f"Session {n}" for n in sessions), "Total Absences"])
         for student in snapshot["students"]:
-            if session and session not in student["marks"]:
+            if session and session not in student["marks"] and (student["id"], session) not in transfer_map:
                 continue
-            name = student["name"]
-            sid = student["id"]
+            name = str(student["name"])
+            sid = str(student["id"])
             # Keep uploaded text from becoming executable spreadsheet formulas.
             text_fields = ["'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
                            for value in (sid, name)]
-            writer.writerow([*text_fields, *(student["marks"].get(n, "Not Recorded") for n in sessions),
+            writer.writerow([*text_fields, *(transfer_map.get((sid, n), student["marks"].get(n, "Not Recorded")) for n in sessions),
                              student["absences"]])
         data = output.getvalue().encode("utf-8-sig")
         if session:
-            path = store.session_path(session) / f"{store.course}_Session_{session:02d}.csv"
+            filename = f"{store.course}_Session_{session:02d}.csv"
+            # A freshly registered master may have historical records but no
+            # session directory. Hold the lock so removal cannot recreate it.
+            path = store.session_path(session) / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write(path, lambda target: target.write_bytes(data))
-            return send_file(path, as_attachment=True, max_age=0)
+            return send_file(BytesIO(data), mimetype="text/csv", as_attachment=True,
+                             download_name=filename, max_age=0)
         return send_file(BytesIO(data), mimetype="text/csv",
                          as_attachment=True, download_name=f"{store.course}_Course.csv")
 
@@ -461,6 +583,11 @@ def create_app(data_dir=None, *, continuous_learning=None):
     @app.errorhandler(Timeout)
     def busy(_error):
         return jsonify(error="The master is busy. Try again shortly."), 503
+
+    @app.errorhandler(sqlite3.Error)
+    def review_storage_error(error):
+        app.logger.error("Review database operation failed: %s", type(error).__name__)
+        return jsonify(error="Could not access the local review log. No new review status was confirmed."), 503
 
     @app.errorhandler(OSError)
     def file_error(error):

@@ -8,8 +8,9 @@ from io import BytesIO
 
 from openpyxl import load_workbook
 
-from .attendance import SECTIONS, class_col_letters, course_attendance, section_sheets
+from .attendance import SECTIONS, class_col_letters, absence_col, course_attendance, section_sheets
 from .database import FIELDS, REGISTER, atomic_write, records
+from .transfers import APPROVALS, DETAILS
 from .parser import COURSE_PATTERN, norm_id, normalize_semester, semester_labels
 
 
@@ -31,6 +32,8 @@ def register_master(content, filename, supplied_semester, store_for, replace_rev
         raise ValueError("Choose a readable Master Excel workbook (.xlsx).") from error
 
     try:
+        if APPROVALS in book or DETAILS in book:
+            raise ValueError("This workbook contains system-managed transfer records. Restore its complete course backup instead of registering it as a new roster.")
         headers = [filename, book.properties.title or "", book.properties.subject or ""]
         section_headers = []
         for sheet in book:
@@ -38,7 +41,7 @@ def register_master(content, filename, supplied_semester, store_for, replace_rev
                 continue
             section_headers.extend([sheet.title, str(sheet["A3"].value or "")])
             headers.extend(str(value or "") for row in sheet.iter_rows(
-                max_row=7, max_col=14, values_only=True
+                max_row=7, max_col=15, values_only=True
             ) for value in row)
         course_pattern = rf"(?<![A-Z0-9])({COURSE_PATTERN})(?![A-Z0-9])"
         courses = {re.sub(r"\s+", "", match).upper()
@@ -66,12 +69,16 @@ def register_master(content, filename, supplied_semester, store_for, replace_rev
         sheets = section_sheets(book, course)
         if not sheets:
             raise ValueError("The master needs at least one L1, L2, or L3 roster sheet with Student ID in B8.")
-        letters = class_col_letters()
+        session_counts = {len(class_col_letters(sheet)) for sheet in sheets.values()}
+        if len(session_counts) != 1:
+            raise ValueError("All sections in a course must use the same seven- or eight-session layout.")
+        count = session_counts.pop()
         for section, sheet in sheets.items():
-            if [sheet[f"{letter}5"].value for letter in letters] != [f"Class {n}" for n in range(1, 8)]:
-                raise ValueError(f"{section} must have Class 1–7 headers in G5–M5.")
-            if str(sheet["N4"].value or "").strip().casefold() != "number of absences":
-                raise ValueError(f"{section} must have Number of Absences in N4.")
+            letters = class_col_letters(sheet)
+            if [sheet[f"{letter}5"].value for letter in letters] != [f"Class {n}" for n in range(1, count+1)]:
+                raise ValueError(f"{section} must have Class 1–{count} headers starting at G5.")
+            if str(sheet[f"{absence_col(sheet)}4"].value or "").strip().casefold() != "number of absences":
+                raise ValueError(f"{section} must have Number of Absences after the last session.")
             ids = set()
             for row in sheet.iter_rows(min_row=9, max_col=5, values_only=True):
                 sid = norm_id(row[1])
@@ -95,7 +102,7 @@ def register_master(content, filename, supplied_semester, store_for, replace_rev
             for item in records(book):
                 slot = (item["session"], item["section"])
                 if (item["course"] != course or slot in slots or item["section"] not in sheets
-                    or item["session"] not in range(1, 8)
+                    or item["session"] not in range(1, count+1)
                     or not re.fullmatch(r"[a-f0-9]{64}", str(item["id"]))):
                     raise ValueError("The existing import log contains an invalid or duplicate import.")
                 if not isinstance(item["date"], str):
