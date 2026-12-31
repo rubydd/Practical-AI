@@ -43,3 +43,13 @@ jobs:
 
       - name: Run JavaScript regression tests
         run: node --test tests/*.js
+
+      - name: Install Chromium for operator UAT
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Browser operator smoke test (synthetic data)
+        env:
+          ATTENDANCE_CONTINUOUS_LEARNING: "0"
+        run: python -m tests.browser_uat

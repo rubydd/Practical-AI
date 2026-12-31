@@ -24,6 +24,7 @@ from services.master_registration import MasterExists, SemesterRequired, registe
 from services.parser import COURSE, SEMESTER, normalize_semester, read_card_reader, DateFormatConfirmation, semester_options
 from services.task_manager import with_policy_draft
 from services.exception_reviews import ReviewStore, ReviewConflict, OUTCOMES
+from services.access_control import install_access_gate
 
 ROOT = Path(__file__).resolve().parent
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -40,6 +41,7 @@ def create_app(data_dir=None, *, continuous_learning=None):
         continuous_learning = os.environ.get("ATTENDANCE_CONTINUOUS_LEARNING", "0") == "1"
     app.config["CONTINUOUS_LEARNING"] = bool(continuous_learning)
     knowledge = LearnedKnowledge(directory) if continuous_learning else None
+    public_origin = install_access_gate(app)
 
     @app.context_processor
     def feature_flags():
@@ -51,7 +53,7 @@ def create_app(data_dir=None, *, continuous_learning=None):
         # Same-origin browser requests and local CLI/test clients remain supported.
         if request.method in ("POST", "PATCH", "DELETE"):
             origin = request.headers.get("Origin")
-            if origin and origin != request.host_url.rstrip("/"):
+            if origin and origin != (public_origin or request.host_url.rstrip("/")):
                 return jsonify(error="Cross-origin requests are not allowed."), 403
         if not continuous_learning and (
             request.path.startswith("/api/policy/")
