@@ -13,7 +13,7 @@ function saveStudentThreads(){
 
 function threadStudent(task){
  return {id:task.id,studentId:task.studentId,name:task.name,email:task.email,course:task.course,
-   semester:historySemester(task),section:task.section,session:task.session,date:task.date};
+   semester:historySemester(task),section:task.section,session:task.session,date:task.date,profileContext:task.profileContext};
 }
 
 function recordThreadMail(task,message){
@@ -28,6 +28,7 @@ function recordThreadMail(task,message){
  const saved=saveStudentThreads();
  renderEmailHistory();
  renderEmailMetrics();
+ if(typeof renderStudentProfile==='function'&&document.querySelector("main")?.dataset.page==="students")renderStudentProfile();
  return saved;
 }
 
@@ -128,8 +129,8 @@ function openEmailPreview(task, expandThread=false){
    '<button type="button" data-action="body" data-id="'+escape(task.id)+'">Copy Email Body</button>'+
    '<button type="button" data-action="sent" data-id="'+escape(task.id)+'">Mark as Sent</button></div>'+
    '<p class="muted">Send the message in your mail app before marking it as sent.</p>':''):
-   '<p>'+escape(task.policy?.review_reason||'The original notice body is unavailable.')+'</p>';
- const title=(task.name||'Student')+' · '+(draft?'Email Preview':'Staff Review / Conversation');
+   '<p>'+escape(task.profileContext?'Open a conversation for this registered student. No attendance notice is selected.':task.policy?.review_reason||'The original notice body is unavailable.')+'</p>';
+ const title=(task.name||'Student')+' · '+(task.profileContext?'Student Conversation':draft?'Email Preview':'Staff Review / Conversation');
  const undo=task.sent&&!task.archived&&!task.review?'<button data-action="undo" data-id="'+escape(task.id)+'">Undo Sent Status</button>':'';
  openDialog(title,'<p class="muted">'+escape(task.semester||'')+' · '+escape(task.course||'')+' · '+escape(task.section||'')+(task.session?' · Session '+escape(task.session):'')+'</p>'+notice+undo+noticeEvidence(task)+reviewControls(task)+
    '<section class="block mail-thread" aria-label="AI-Assisted Response"><h3>AI-Assisted Response</h3>'+

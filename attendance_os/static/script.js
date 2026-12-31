@@ -26,7 +26,7 @@ try{
 catch{storageAvailable=false}
 let busy=false,feedbackTimer,queueRequest=0;
 let queueFilters={semester:'',course:'',search:''};
-let reviewHistory=[], reviewOutcomes={};
+let reviewHistory=[], reviewOutcomes={}, dataWork=[], workCourses=[], batchAttention=0;
 function feedback(message){
  $('feedback').textContent=message;
  clearTimeout(feedbackTimer);
@@ -98,11 +98,14 @@ function warnings(){
  }
  return [...flagged.values()].sort((a,b)=>b.total-a.total);
 }
-function taskCard(t){
+function studentCaseUrl(task){
+ return '/students?semester='+encodeURIComponent(task.semester)+'&course='+encodeURIComponent(task.course)+'&student_id='+encodeURIComponent(task.studentId||task.student_id);
+}
+function taskCard(t,showStudentLink=true){
  const flagged=flaggedByPolicy(t), contact=validRecipient(t.email);
  const review=t.policy?.action==='manual_review'||(!t.sent&&!sendable(t));
  const button=(label,action,primary=false)=>'<button type="button"'+(primary?' class="primary"':'')+' data-action="'+action+'" data-id="'+escape(t.id)+'">'+label+'</button>';
- let actions=button(hasDraft(t)?'View Email':review?'Review Case':'View Record',review?'review':'view',review||!t.sent);
+ let actions=button(hasDraft(t)?'View Email':review?'Review Case':'View Record',review?'review':'view',review||!t.sent)+(showStudentLink?'<a class="download" href="'+escape(studentCaseUrl(t))+'">Student Case</a>':'');
  if(t.sent&&!t.archived&&!review)actions+=button('Undo','undo');
  if(!t.sent&&sendable(t)){
    actions+=(contact?button('Copy Recipient','to'):'')+button('Copy Subject','subject')+button('Copy Email Body','body')+button('Mark as Sent','sent');
@@ -114,10 +117,28 @@ function taskCard(t){
 }
 function renderEmailMetrics(queueCount=pending().length){
  const sentCount=recordedSentCount(), warned=warnings().length, reviewCount=reviewTasks().length;
- $('metrics').innerHTML=[['Total Emails',queueCount+sentCount],['To Send',queueCount],['Needs Review',reviewCount],['Sent',sentCount],['Warning',warned]].map(([label,n])=>{
+ $('metrics').innerHTML=[['Open work items',queueCount+reviewCount+dataWork.length,''],['Waiting / gaps',dataWork.length,'dataWorkMetric'],['Needs Review',reviewCount,'reviewMetric'],['To Send',queueCount,''],['Recorded sent',sentCount,''],['Warning',warned,'warningMetric']].map(([label,n,id])=>{
    const content='<span>'+label+'</span><strong>'+n+'</strong>';
-   return label==='Warning'?'<button id="warningMetric" class="card metric'+(n?' alert':'')+'">'+content+'</button>':label==='Needs Review'?'<button id="reviewMetric" class="card metric'+(n?' alert':'')+'">'+content+'</button>':'<div class="card metric">'+content+'</div>';
+   return id?'<button id="'+id+'" class="card metric'+(n?' alert':'')+'">'+content+'</button>':'<div class="card metric">'+content+'</div>';
  }).join('');
+}
+function filteredDataWork(){
+ return dataWork.filter(i=>(!queueFilters.semester||i.semester===queueFilters.semester)&&(!queueFilters.course||i.course===queueFilters.course)&&
+   (!queueFilters.search.trim()||[i.name,i.student_id,i.section,i.label].join(' ').toLowerCase().includes(queueFilters.search.trim().toLowerCase())));
+}
+function renderDataWork(){
+ const panel=$('dataWork');if(!panel)return;
+ const matching=filteredDataWork();
+ panel.hidden=!matching.length;
+ $('dataWorkCount').textContent=matching.length===dataWork.length?String(matching.length):matching.length+' of '+dataWork.length;
+ $('dataWorkList').innerHTML=matching.map(i=>{
+   const href=i.kind==='transfer_wait'?studentCaseUrl(i):'/database?'+new URLSearchParams({semester:i.semester,course:i.course,session:i.session});
+   return '<article class="card task row"><div><strong>'+escape(i.label)+'</strong><p class="muted">'+escape(i.semester)+' · '+escape(i.course)+' · '+escape(i.section)+' · Session '+escape(i.session)+(i.name?' · '+escape(i.name):'')+'</p></div><a class="download" href="'+escape(href)+'">'+(i.kind==='transfer_wait'?'Open Student Case':'Check Session Records')+'</a></article>';
+ }).join('');
+ const open=pending().length+reviewTasks().length+dataWork.length;
+ $('workStatus').textContent=open?open+' known open work items across registered courses. Data gaps, reviews and drafts are separate items and may relate to the same student. Sent records are local to this browser.':
+   'No known open items from imported records. Unstarted sessions are not evaluated; confirm the timetable before closing the day. Sent records are local to this browser.';
+ if(batchAttention)$('workStatus').textContent+=' Last batch: '+batchAttention+' failed, skipped or unprocessed file(s). Check the batch results before closing the day.';
 }
 function restorableDrafts(){
  return tasks.filter(task=>task.sent&&sendable(task));
@@ -190,7 +211,7 @@ function filterQueue(records,filters=queueFilters){
    words.every(word=>[t.name,t.studentId,t.email].join(' ').toLowerCase().includes(word)));
 }
 function setFilterOptions(){
- const scopes=[...tasks,...reviewHistory.map(group=>group.case)];
+ const scopes=[...tasks,...reviewHistory.map(group=>group.case),...dataWork,...workCourses];
  const semesters=[...new Set(scopes.map(t=>t.semester).filter(Boolean))].sort().reverse();
  if(!semesters.includes(queueFilters.semester))queueFilters.semester='';
  const courses=[...new Set(scopes.filter(t=>!queueFilters.semester||t.semester===queueFilters.semester).map(t=>t.course).filter(Boolean))].sort();
@@ -233,14 +254,15 @@ function renderHome(){
  const active=Boolean(queueFilters.semester||queueFilters.course||queueFilters.search.trim());
  $('readyCount').textContent=active?queue.length+' of '+allReady.length:String(queue.length);
  $('reviewCount').textContent=active?review.length+' of '+allReview.length:String(review.length);
- $('queueFilterStatus').textContent=active?'Showing '+(queue.length+review.length)+' of '+(allReady.length+allReview.length)+' open tasks. Dashboard totals cover all courses.':'';
+ $('queueFilterStatus').textContent=active?'Showing '+(queue.length+review.length+filteredDataWork().length)+' of '+(allReady.length+allReview.length+dataWork.length)+' open work items. Dashboard totals cover all courses.':'';
  $('reviewSentStatus').hidden=!restorableDrafts().length;
  const cleared=restorableDrafts().filter(task=>sent[task.id]?.cleared).length;
  const restore=cleared?'<div class="actions"><button type="button" class="primary" id="restoreClearedDrafts">Restore '+cleared+' Draft'+(cleared===1?'':'s')+' to Queue</button></div>':'';
- $('ready').innerHTML=queue.length?queue.map(taskCard).join(''):'<div class="card empty"><p>'+escape(active&&allReady.length?'No ready emails match these filters.':emptyQueueMessage(allReview.length))+'</p>'+restore+'</div>';
+ $('ready').innerHTML=queue.length?queue.map(t=>taskCard(t)).join(''):'<div class="card empty"><p>'+escape(active&&allReady.length?'No ready emails match these filters.':emptyQueueMessage(allReview.length))+'</p>'+restore+'</div>';
  $('needsReview').hidden=!review.length;
- $('reviewList').innerHTML=review.map(taskCard).join('');
+ $('reviewList').innerHTML=review.map(t=>taskCard(t)).join('');
  renderReviewHistory();
+ renderDataWork();
  renderEmailHistory();
 }
 function renderReviewHistory(){
@@ -297,7 +319,7 @@ function bindReviewControls(task){
      const payload=await response.json();
      if(!response.ok)throw Error(payload.error||'Could not save review.');
      if($('preview').open&&$('dialogBody').contains(form))$('preview').close();
-     await refreshEmailTasks();
+     await refreshActiveView();
      feedback(action==='resolve'?'Review resolved and recorded.':'Case reopened.');
    }catch(error){status.textContent=error.message}
    finally{button.disabled=false}
@@ -343,7 +365,7 @@ function renderMasterSection(name,roster,sessions,transfers=[]){
 function renderSession(session,scope){
  const count=session.recorded_sections;
  const download=count?'<div class="actions"><a class="download" href="/api/download/session/'+session.number+scope+'">Download Session Records</a></div>':'';
- return '<details class="session"><summary>Session '+session.number+' <span class="muted">· '+count+' of '+session.sections.length+' sections uploaded</span></summary><div class="content">'+session.sections.map(section=>renderSection(section,scope)).join('')+download+'</div></details>';
+ return '<details class="session" data-session="'+session.number+'"><summary>Session '+session.number+' <span class="muted">· '+count+' of '+session.sections.length+' sections uploaded</span></summary><div class="content">'+session.sections.map(section=>renderSection(section,scope)).join('')+download+'</div></details>';
 }
 function transferTable(rows){
  return rows.length?'<div class="table"><table><thead><tr><th>Student</th><th>From</th><th>To</th><th>Session</th><th>Status</th></tr></thead><tbody>'+rows.map(t=>'<tr><td>'+escape(t.name||t.student_id)+' · '+escape(t.student_id)+'</td><td>'+escape(t.home)+'</td><td>'+escape(t.target)+'</td><td>'+escape(t.session)+'</td><td>'+escape(t.status)+'</td></tr>').join('')+'</tbody></table></div>':'<p class="muted">No temporary transfers recorded.</p>';
@@ -361,7 +383,7 @@ function renderCourse(course,semester){
  const sectionNames=course.sessions[0]?.sections.map(section=>section.name)||[];
  const master='<details class="session"><summary>Master File</summary><div class="content"><div class="actions"><a class="download" href="/api/download/master'+scope+'">Download Master File</a><a class="download" href="/api/download/course'+scope+'">Download Course Attendance Records</a><button type="button" data-master-action="replace" data-scope="'+scope+'">Replace Master File</button><button type="button" data-master-action="remove" data-scope="'+scope+'">Remove Master File</button></div>'+sectionNames.map(name=>renderMasterSection(name,roster,course.sessions,course.transfers||[])).join('')+'</div></details>';
  const records='<details class="session"><summary>Session Records</summary><div class="content">'+course.sessions.map(session=>renderSession(session,scope)).join('')+'</div></details>';
- return '<details class="session"><summary>'+escape(course.code)+'</summary><div class="content">'+renderTransfers(course,scope,sectionNames)+master+records+'</div></details>';
+ return '<details class="session" data-course="'+escape(course.code)+'"><summary>'+escape(course.code)+'</summary><div class="content">'+renderTransfers(course,scope,sectionNames)+master+records+'</div></details>';
 }
 async function submitTransfer(form){
  const status=form.querySelector('[data-transfer-status]'), button=form.querySelector('button[type=submit]');
@@ -391,9 +413,24 @@ async function renderDatabase(){
    const payload=await response.json();
    if(!response.ok)throw Error(payload.error||'Could not load the attendance records.');
    $('records').innerHTML=payload.semesters.length?payload.semesters.map(semester=>
-     '<details class="session"><summary>'+escape(semester.name)+'</summary><div class="content">'+semester.courses.map(course=>renderCourse(course,semester.name)).join('')+'</div></details>'
+     '<details class="session" data-semester="'+escape(semester.name)+'"><summary>'+escape(semester.name)+'</summary><div class="content">'+semester.courses.map(course=>renderCourse(course,semester.name)).join('')+'</div></details>'
    ).join(''):'<p class="card empty">Add a course master to get started.</p>';
+   const deepLink=new URLSearchParams(window.location.search);
+   if(deepLink.has('semester')&&deepLink.has('course')){
+     const semester=[...$('records').querySelectorAll('[data-semester]')].find(d=>d.dataset.semester===deepLink.get('semester'));
+     const course=semester&&[...semester.querySelectorAll('[data-course]')].find(d=>d.dataset.course===deepLink.get('course'));
+     if(course){semester.open=true;course.open=true;const session=[...course.querySelectorAll('[data-session]')].find(d=>d.dataset.session===deepLink.get('session'));
+       if(session){session.parentElement.closest('details').open=true;session.open=true;session.scrollIntoView({block:'start'});}
+     }
+   }
  }catch(error){$('records').textContent=error.message}
+}
+function refreshActiveView(){
+ return typeof refreshStudentProfile==='function'&&document.querySelector('main').dataset.page==='students'?refreshStudentProfile():refreshEmailTasks();
+}
+function renderActiveView(){
+ if(typeof renderStudentProfile==='function'&&document.querySelector('main').dataset.page==='students')renderStudentProfile();
+ else renderHome();
 }
 function openDialog(title,body){$('dialogTitle').textContent=title;$('dialogBody').innerHTML=body;$('preview').showModal()}
 function showWarnings(){
@@ -519,10 +556,12 @@ async function refreshEmailTasks(){
    if(requestId!==queueRequest)return;
    reviewHistory=Array.isArray(payload.review_history)?payload.review_history:[];
    reviewOutcomes=payload.review_outcomes||{};
+   dataWork=Array.isArray(payload.data_work)?payload.data_work:[];
+   workCourses=Array.isArray(payload.courses)?payload.courses:[];
    showTasks(payload.tasks);
    if($('setupNotice'))$('setupNotice').hidden=!Array.isArray(payload.courses)||payload.courses.length>0;
    $('emailQueue').hidden=false;
-   button.textContent='Refresh Email Tasks';
+   button.textContent='Refresh Work Queue';
    $('emailTaskStatus').textContent='';
  }catch(error){if(requestId===queueRequest)$('emailTaskStatus').textContent=error.message+' Email queue hidden until a successful refresh.'}
  finally{if(requestId===queueRequest)button.disabled=false}
@@ -551,11 +590,13 @@ async function uploadOne(file){
 }
 function renderBatchResults(results,total,restored=false){
  const count=results.filter(r=>r.record).length;
+ batchAttention=results.filter(r=>!r.record).length+Math.max(0,total-results.length);
  $('result').hidden=false;
  $('result').innerHTML='<h2>'+(restored?'Last Batch Upload Results':'Batch Upload Results')+'</h2>'+(restored?'<p class="muted">Previous upload summary. Current attendance records are in Database.</p>':'')+'<p>'+count+' successful · '+results.filter(r=>r.status==='Failed').length+' failed · '+results.filter(r=>r.status==='Skipped').length+' skipped · '+results.length+'/'+total+' processed</p>'+results.map(r=>{
    const x=r.record;
    return '<div class="block file"><strong>'+escape(r.name)+'</strong> <span class="tag '+(x?'success':'warning')+'">'+escape(r.status)+'</span>'+(x?'<div class="facts"><span>'+escape(x.course)+(x.semester?' · '+escape(x.semester):'')+' · '+escape(x.section)+' · Session '+escape(x.session)+'</span><span>'+dateLabel(x.date)+'</span><span>'+x.total+' students · '+x.present+' present · '+x.absent+' absent</span></div>':'')+(r.message?'<p>'+escape(r.message)+'</p>':'')+(x?.warnings?.length?'<details><summary>Attendance validation warnings ('+x.warnings.length+')</summary><ul>'+x.warnings.map(w=>'<li>'+escape(w)+'</li>').join('')+'</ul></details>':'')+'</div>';
  }).join('');
+ if(restored&&!batchAttention){const content=$('result').innerHTML;$('result').innerHTML='<details><summary>Last Batch Upload Results · '+count+' successful</summary><div class="content">'+content+'</div></details>'; }
 }
 function saveBatchResults(results,total,complete){
  // Store only the rendered upload summary in this browser tab, not the
@@ -614,6 +655,7 @@ document.addEventListener('click',event=>{
  if(button.id==='restoreClearedDrafts'){restoreClearedDrafts();return}
  if(button.id==='reviewSentStatus'){reviewSentStatus();return}
  if(button.id==='warningMetric'){showWarnings();return}
+ if(button.id==='dataWorkMetric'){resetQueueFilters();if(dataWork.length)$('dataWork').scrollIntoView({block:'start'});return}
  if(button.id==='reviewMetric'){resetQueueFilters();if(reviewTasks().length)$('needsReview').scrollIntoView({block:'start'});return}
  const action=button.dataset.action;
  const active=tasks.find(t=>t.id===button.dataset.id);
@@ -630,7 +672,7 @@ document.addEventListener('click',event=>{
  if(action==='sent'||action==='undo'){
    saveStatus(task,action==='sent'?today():null);
    if($('preview').open)$('preview').close();
-   renderHome();if(storageAvailable)feedback(action==='sent'?'Marked as sent.':'Moved back to Ready-to-Send Emails.');
+   renderActiveView();if(storageAvailable)feedback(action==='sent'?'Marked as sent.':'Moved back to Ready-to-Send Emails.');
  }
 });
 if(document.querySelector("main").dataset.page==="database"){setupMasterUpload();renderDatabase()}

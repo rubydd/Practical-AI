@@ -161,7 +161,7 @@ class AttendanceStore:
             self._ensure_master()
             return self._snapshot()
 
-    def _snapshot(self):
+    def _snapshot(self, *, include_originals=True):
         with self.master.open("rb") as source:
             book = load_workbook(source, read_only=True, data_only=True)
             try:
@@ -173,7 +173,7 @@ class AttendanceStore:
                 session_count = max((len(class_col_letters(sheet)) for sheet in registered_sections.values()), default=7)
             finally:
                 book.close()
-        for row in files:
+        for row in files if include_originals else []:
             original = self.original_path(row)
             attendance = read_card_reader(original.read_bytes(), archived_date=row["date"]) if original else None
             row.update(semester=self.semester, event_id=attendance.event_id if attendance else None,

@@ -47,3 +47,22 @@ nav a{font:inherit;font-weight:600;color:var(--blue);border:1px solid var(--line
 .review-controls select{display:block;width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px;background:white;color:inherit}
 .review-note{white-space:pre-wrap;overflow-wrap:anywhere}
 .review-controls .muted{margin-top:8px}
+
+/* Student Cases and operational work queue */
+.metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+#workStatus{margin-top:8px}
+.student-search-row{display:flex;gap:8px;margin-top:6px;align-items:stretch}
+.student-search-row input{flex:1;min-width:0}
+.student-search-row input,.profile-heading select,.profile-form-grid input,.profile-form-grid select,#profileTransferForm textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:6px;padding:8px;background:white}
+.profile-heading label,#profileTransferForm label{display:grid;gap:4px;margin-top:8px;font-weight:600}
+.profile-heading select{max-width:100%}
+.profile-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.profile-form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+#profileTransferForm textarea{width:100%;resize:vertical}
+#profileTransferForm fieldset{margin:12px 0;border:1px solid var(--line);border-radius:6px}
+.session-picks{display:flex;flex-wrap:wrap;gap:12px}
+.session-picks label{display:flex!important;align-items:center;gap:5px;margin:0!important}
+#profileTransferForm button{margin-top:8px}
+#studentProfile section h2{margin-bottom:8px}
+@media(max-width:650px){.profile-summary,.profile-form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:430px){.metrics,.profile-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.profile-form-grid{grid-template-columns:1fr}.student-search-row{flex-wrap:wrap}}

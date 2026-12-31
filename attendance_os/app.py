@@ -25,6 +25,7 @@ from services.parser import COURSE, SEMESTER, normalize_semester, read_card_read
 from services.task_manager import with_policy_draft
 from services.exception_reviews import ReviewStore, ReviewConflict, OUTCOMES
 from services.access_control import install_access_gate
+from services.work_queue import data_work
 
 ROOT = Path(__file__).resolve().parent
 MAX_FILE_SIZE = 10 * 1024 * 1024
@@ -119,6 +120,10 @@ def create_app(data_dir=None, *, continuous_learning=None):
         today = datetime.now(ZoneInfo("Asia/Hong_Kong")).date()
         return render_template("database.html", page="database", semesters=semester_options(today))
 
+    @app.get("/students")
+    def students_page():
+        return render_template("index.html", page="students"), {"Cache-Control": "no-store"}
+
     @app.get("/assistant")
     def assistant():
         return render_template("index.html", page="assistant"), {"Cache-Control": "no-store"}
@@ -152,6 +157,38 @@ def create_app(data_dir=None, *, continuous_learning=None):
         if context is None:
             return assistant_response({"error": "The selected student is no longer in this master."}, 404)
         return assistant_response({"context": context})
+
+    @app.post("/api/students/search")
+    def global_student_search():
+        payload = request.get_json(silent=True)
+        query = payload.get("query") if isinstance(payload, dict) else None
+        if not isinstance(query, str) or not 2 <= len(query.strip()) <= 80:
+            return assistant_response({"error": "Enter at least two characters of a name, ID or email."}, 400)
+        matches = search_students(all_stores(), query.strip(), limit=51)
+        return assistant_response({"students": matches[:50], "more": len(matches)>50})
+
+    @app.post("/api/students/profile")
+    def student_profile():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return assistant_response({"error": "Choose a student and course."}, 400)
+        try:
+            semester, course, sid = payload.get("semester"), payload.get("course"), payload.get("student_id")
+            if not isinstance(semester, str) or not isinstance(course, str) or not isinstance(sid, str) or not re.fullmatch(r"[A-Z]{2,6}\d{4}[A-Z]?", course) or not 1 <= len(sid.strip()) <= 80:
+                raise ValueError("Choose a student and course.")
+            store = store_for(normalize_semester(semester), course)
+            with store.lock:
+                context = student_context(store, sid, include_profile=True)
+                if context is None:
+                    return assistant_response({"error": "Student is not in this course master."}, 404)
+                tasks, history = reviews.decorate([with_policy_draft(t) for t in store.email_tasks() if t["studentId"] == sid])
+            scoped_history = [h for h in history if h["case"].get("studentId")==sid and
+                              h["case"].get("course")==course and h["case"].get("semester")==store.semester]
+            enrollments = search_students(all_stores(), sid, limit=None, exact=True)
+            return assistant_response({"context":context, "tasks":tasks, "review_history":scoped_history,
+                                       "review_outcomes":OUTCOMES,"enrollments":enrollments})
+        except ValueError as error:
+            return assistant_response({"error": str(error)}, 400)
 
     def assistant_messages(payload):
         messages = payload.get("messages") if isinstance(payload, dict) else None
@@ -421,8 +458,13 @@ def create_app(data_dir=None, *, continuous_learning=None):
     @app.get("/api/email-tasks")
     def email_tasks():
         stores = list(all_stores())
-        tasks, history = reviews.decorate(all_tasks(stores))
-        response = jsonify(tasks=tasks, review_history=history, review_outcomes=OUTCOMES, courses=[
+        work, raw_tasks = [], []
+        for store in stores:
+            with store.lock:
+                raw_tasks.extend(store.email_tasks())
+                work.extend(data_work(store._snapshot(include_originals=False)))
+        tasks, history = reviews.decorate([with_policy_draft(t) for t in raw_tasks])
+        response = jsonify(tasks=tasks, data_work=work, review_history=history, review_outcomes=OUTCOMES, courses=[
             {"semester": store.semester, "course": store.course} for store in stores
         ])
         response.headers["Cache-Control"] = "no-store"
