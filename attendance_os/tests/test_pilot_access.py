@@ -49,7 +49,7 @@ class PilotAccessTests(unittest.TestCase):
                              ("GET", "/api/download/course"), ("GET", "/api/download/session/1"),
                              ("GET", "/api/download/original/" + "a"*64), ("POST", "/api/assistant/students"),
                              ("POST", "/api/upload"), ("POST", "/api/masters"),
-                             ("DELETE", "/api/masters"), ("POST", "/api/reviews")):
+                             ("DELETE", "/api/masters"), ("POST", "/api/reviews"), ("POST", "/api/transfers")):
             with self.subTest(method=method, path=path):
                 response = client.open(path, method=method)
                 self.assertEqual(response.status_code, 401)

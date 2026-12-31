@@ -17,7 +17,7 @@ Open http://127.0.0.1:5000. The existing Conda environment can be activated with
 
 On **Database → Add a Course**, drop or browse for the course master (.xlsx). The app extracts the course code from the roster sheet names, course header, or filename, then reads the student IDs, names, and attendance from the section sheets. Put a semester such as `2027-28 Spring (MSBA)` in the workbook header or filename. If the app cannot identify it, choose a semester from the dropdown. It shows the current MSBA block and the next 11. Choose **Other semester** to enter one outside the list. A course can have a separate master in each semester. For an existing course and semester, select **Replace Master File** or confirm the replacement when uploading a duplicate. **Remove Master File** takes the course out of the active Database. Both actions move the previous master and its session files into a local backup under `data/archived_courses/`. The replacement workbook becomes the active record, including its own attendance history.
 
-The supported layout is the supplied school-format workbook. Each section sheet is named for the course and section (for example `MARK5120 (L1)`), or just `L1`, `L2`, or `L3`. It uses Student ID in B8, names in column C, email in column E, Class 1–7 in G5–M5, and Number of Absences in N4. The app adds a hidden import register if needed and keeps existing roster and attendance data. Later card-reader files use Event Group and Event Name to find the corresponding master.
+The supported layout is the supplied school-format workbook. Each section sheet is named for the course and section (for example `MARK5120 (L1)`), or just `L1`, `L2`, or `L3`. It uses Student ID in B8, names in column C, email in column E, Class 1–7 in G5–M5 and Number of Absences in N4, or Class 1–8 in G5–N5 with Number of Absences in O4. All sections in a course must use the same layout. The app adds a hidden import register if needed and keeps existing roster and attendance data. Later card-reader files use Event Group and Event Name to find the corresponding master.
 
 ## Use the application
 
@@ -36,6 +36,13 @@ Local development is permitted only from a loopback client and loopback host. A 
 Require HTTPS at the reverse proxy and allow no direct HTTP access to the application port. All pages, downloads and API routes require authentication in pilot mode; writes with another browser origin are rejected. Sensitive responses are not cacheable. This is a limited single-operator pilot gate, not a production authentication/authorization solution. Confirm network restrictions, persistent encrypted storage, backups/restores, individual staff identity, and the Program Office's authorization before importing actual data. Browser-local sent flags and history are not shared across browsers and should not be used by multiple staff as authoritative delivery tracking. Use a dedicated browser profile.
 
 The CI browser smoke test runs against an isolated local HTTP server using generated workbooks and synthetic policy only. Run it locally with `pip install playwright; python -m playwright install chromium; python -m tests.browser_uat`.
+
+## Approved temporary section transfers
+
+In Database, expand the semester and course, then open **Temporary Section Transfers**. Choose a student with exactly one registered section, a different registered target section, one or more sessions, and an approval reference (for example, an email date). Save the approval before or after the export. To correct an approval, cancel the selected sessions with a rationale, then approve the new target if appropriate. Approval history is append-only in the workbook's **Transfer Approvals** sheet, while **Transfer Attendance** contains derived per-session evidence/status and source identifiers. The target section's registered roster is never expanded. The registered section records `T` for attended via transfer; the absence total still counts only `N`. Database and CSV show transfer status separately.
+
+An approved target check-in counts once even if both sections recorded the student. If the target explicitly reports absence, wait for the registered section export before issuing a notice, so an actual home check-in can prevent a false absence. Missing rows are not absences: a missing target row or unapproved cross-section observation enters staff review; a missing target file remains pending. Unapproved attendance is not automatically credited. Earlier unresolved transfers hold later drafts for review. A corrected source or cancelled approval re-evaluates the case and preserves review history. Unknown or ambiguous course IDs are rejected. The data is committed atomically with the master and import register; keep archived originals available. Do not re-register a downloaded transfer master as a fresh roster; restore the complete course backup instead.
+
 
 ## Exception management
 
@@ -90,7 +97,7 @@ The following features are outside the active MVP. Previously implemented experi
 - Historical case retrieval and institutional knowledge accumulation.
 - Semester-end policy gap analysis and suggested policy amendments.
 - Formal policy approval workflow.
-- Program-approved attendance exceptions and section transfers.
+- Formal approval of attendance exemptions and permanent section changes (temporary section transfers are supported separately).
 
 For future development only, set `ATTENDANCE_CONTINUOUS_LEARNING=1` before starting Flask (or pass `continuous_learning=True` to `create_app` in isolated tests). Restart to apply. This enables the experimental Policy Center and reusable guidance controls. Existing registers, case indexes, historical reports and code remain intact. Static document indexing remains active; no case migration or indexing runs with the flag off.
 

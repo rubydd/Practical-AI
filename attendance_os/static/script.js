@@ -110,7 +110,7 @@ function taskCard(t){
  const badge=review?'Policy Exception':t.sent?(t.archived?'Completed · Previous upload':'Completed'):'Ready to Send';
  const reason=review?'<p class="muted">'+escape(t.policy?.review_reason||'Policy draft unavailable.')+'</p>'+(t.review?.changed?'<p class="warning">Case changed since the previous review. Review again.</p>':''):'';
  const label=notificationLabels[t.policy?.notification_type]||'';
- return '<article class="card task'+(flagged?' flag':'')+'"><div class="row"><h3>'+escape(t.name||'Student')+' <small>· '+escape(t.studentId)+'</small></h3><span class="tag '+(review?'warning':t.sent?'success':flagged?'warning':'')+'">'+badge+'</span></div><small>'+ (contact?escape(t.email):'Recipient not available — enter manually in Outlook')+'</small><div class="facts"><span>'+escape(t.course)+(t.semester?' · '+escape(t.semester):'')+' · '+escape(t.section)+' · Session '+t.session+'</span><span>'+dateLabel(t.date)+'</span><strong class="'+(flagged?'warning':'')+'">'+t.count+' cumulative absence'+(t.count===1?'':'s')+'</strong>'+ (label?'<span>'+escape(label)+'</span>':'')+'</div>'+reason+'<div class="actions">'+actions+'</div></article>';
+ return '<article class="card task'+(flagged?' flag':'')+'"><div class="row"><h3>'+escape(t.name||'Student')+' <small>· '+escape(t.studentId)+'</small></h3><span class="tag '+(review?'warning':t.sent?'success':flagged?'warning':'')+'">'+badge+'</span></div><small>'+ (contact?escape(t.email):'Recipient not available — enter manually in Outlook')+'</small><div class="facts"><span>'+escape(t.course)+(t.semester?' · '+escape(t.semester):'')+' · '+escape(t.section)+(t.attendance_section&&t.attendance_section!==t.section?' → '+escape(t.attendance_section):'')+' · Session '+t.session+'</span><span>'+dateLabel(t.date)+'</span><strong class="'+(flagged?'warning':'')+'">'+t.count+' cumulative absence'+(t.count===1?'':'s')+'</strong>'+ (label?'<span>'+escape(label)+'</span>':'')+'</div>'+reason+'<div class="actions">'+actions+'</div></article>';
 }
 function renderEmailMetrics(queueCount=pending().length){
  const sentCount=recordedSentCount(), warned=warnings().length, reviewCount=reviewTasks().length;
@@ -327,26 +327,62 @@ function renderSection(section,scope){
  const download=r.original_available?'<a class="download" href="/api/download/original/'+encodeURIComponent(r.id)+scope+'">Download Original File</a>':'<span class="muted">Original file unavailable</span>';
  return '<div class="row file"><div><strong>'+escape(section.name)+' · '+dateLabel(r.date)+'</strong><div class="facts"><span>'+r.total+' students in export</span><span>'+r.present+' present</span><span>'+r.absent+' absent</span></div><span>'+escape(r.name)+'</span>'+coverage+'</div>'+download+'</div>';
 }
-function renderMasterSection(name,roster,sessions){
+function renderMasterSection(name,roster,sessions,transfers=[]){
  const students=roster.filter(student=>student.sections.includes(name)).map(student=>{
-   const marks=student.section_marks[name];
+   const marks={...student.section_marks[name]};
+   for(const record of transfers.filter(t=>t.student_id===student.id&&t.home===name)){
+     if(record.status==='Attended via Transfer'||record.status.startsWith('Waiting')||record.status.startsWith('Needs Review'))marks[record.session]=record.status;
+   }
    return {...student,sections:[name],marks,absences:Object.values(marks).filter(mark=>mark==='Absent').length};
  });
  const content=students.length?attendanceTable(students,sessions):'<p class="empty">No students are listed for this section in the master.</p>';
- return '<details class="session"><summary>'+escape(name)+' <span class="muted">· '+students.length+' students</span></summary><div class="content">'+content+'</div></details>';
+ const incoming=transfers.filter(t=>t.target===name && t.home!==name);
+ const visitors=incoming.length?'<h3>Temporary Transfers (not registered)</h3>'+transferTable(incoming):'';
+ return '<details class="session"><summary>'+escape(name)+' <span class="muted">· '+students.length+' registered students</span></summary><div class="content">'+content+visitors+'</div></details>';
 }
 function renderSession(session,scope){
  const count=session.recorded_sections;
  const download=count?'<div class="actions"><a class="download" href="/api/download/session/'+session.number+scope+'">Download Session Records</a></div>':'';
  return '<details class="session"><summary>Session '+session.number+' <span class="muted">· '+count+' of '+session.sections.length+' sections uploaded</span></summary><div class="content">'+session.sections.map(section=>renderSection(section,scope)).join('')+download+'</div></details>';
 }
+function transferTable(rows){
+ return rows.length?'<div class="table"><table><thead><tr><th>Student</th><th>From</th><th>To</th><th>Session</th><th>Status</th></tr></thead><tbody>'+rows.map(t=>'<tr><td>'+escape(t.name||t.student_id)+' · '+escape(t.student_id)+'</td><td>'+escape(t.home)+'</td><td>'+escape(t.target)+'</td><td>'+escape(t.session)+'</td><td>'+escape(t.status)+'</td></tr>').join('')+'</tbody></table></div>':'<p class="muted">No temporary transfers recorded.</p>';
+}
+function renderTransfers(course,scope,sectionNames){
+ const roster=course.students.filter(s=>s.sections.length===1);
+ const rows=course.transfers||[], history=course.transfer_history||[];
+ const form=sectionNames.length>1&&roster.length?'<form data-transfer-form data-scope="'+scope+'" class="card panel block"><h3>Record a Temporary Section Transfer</h3><label>Student<select name="student_id" required><option value="">Choose student</option>'+roster.map(s=>'<option value="'+escape(s.id)+'">'+escape(s.name)+' · '+escape(s.id)+' · '+escape(s.sections[0])+'</option>').join('')+'</select></label><label>Target section<select name="target" required><option value="">Choose section</option>'+sectionNames.map(n=>'<option>'+escape(n)+'</option>').join('')+'</select></label><fieldset><legend>Sessions</legend>'+course.sessions.map(s=>'<label><input type="checkbox" name="sessions" value="'+s.number+'"> Session '+s.number+'</label>').join('')+'</fieldset><label>Action<select name="action"><option value="approve">Approve</option><option value="cancel">Cancel approval</option></select></label><label>Approval / cancellation reference<textarea name="note" required maxlength="1000" rows="2" placeholder="Email date or reference; no sensitive details."></textarea></label><button type="submit" class="primary">Save Transfer</button><p data-transfer-status role="status"></p></form>':'<p class="muted">Register at least two sections to approve temporary transfers.</p>';
+ const log=history.length?'<details><summary>Approval history ('+history.length+')</summary>'+history.slice().reverse().map(t=>'<p>'+escape(t.student_id)+' · Session '+escape(t.session)+' · '+escape(t.home)+' → '+escape(t.target)+' · '+escape(t.action)+' · '+escape(t.recorded_at)+'<br><span class="muted">'+escape(t.note)+'</span></p>').join('')+'</details>':'';
+ return '<details class="session" data-transfer-panel><summary>Temporary Section Transfers ('+rows.length+')</summary><div class="content">'+form+transferTable(rows)+log+'</div></details>';
+}
 function renderCourse(course,semester){
  const roster=course.students;
  const scope=escape('?'+new URLSearchParams({semester,course:course.code}));
  const sectionNames=course.sessions[0]?.sections.map(section=>section.name)||[];
- const master='<details class="session"><summary>Master File</summary><div class="content"><div class="actions"><a class="download" href="/api/download/master'+scope+'">Download Master File</a><a class="download" href="/api/download/course'+scope+'">Download Course Attendance Records</a><button type="button" data-master-action="replace" data-scope="'+scope+'">Replace Master File</button><button type="button" data-master-action="remove" data-scope="'+scope+'">Remove Master File</button></div>'+sectionNames.map(name=>renderMasterSection(name,roster,course.sessions)).join('')+'</div></details>';
+ const master='<details class="session"><summary>Master File</summary><div class="content"><div class="actions"><a class="download" href="/api/download/master'+scope+'">Download Master File</a><a class="download" href="/api/download/course'+scope+'">Download Course Attendance Records</a><button type="button" data-master-action="replace" data-scope="'+scope+'">Replace Master File</button><button type="button" data-master-action="remove" data-scope="'+scope+'">Remove Master File</button></div>'+sectionNames.map(name=>renderMasterSection(name,roster,course.sessions,course.transfers||[])).join('')+'</div></details>';
  const records='<details class="session"><summary>Session Records</summary><div class="content">'+course.sessions.map(session=>renderSession(session,scope)).join('')+'</div></details>';
- return '<details class="session"><summary>'+escape(course.code)+'</summary><div class="content">'+master+records+'</div></details>';
+ return '<details class="session"><summary>'+escape(course.code)+'</summary><div class="content">'+renderTransfers(course,scope,sectionNames)+master+records+'</div></details>';
+}
+async function submitTransfer(form){
+ const status=form.querySelector('[data-transfer-status]'), button=form.querySelector('button[type=submit]');
+ const scope=new URLSearchParams(form.dataset.scope);
+ const data=new FormData(form);
+ const sessions=data.getAll('sessions').map(Number);
+ if(!sessions.length){status.textContent='Choose at least one session.';return}
+ button.disabled=true;status.textContent='Saving transfer…';
+ try{
+   const response=await fetch('/api/transfers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({semester:scope.get('semester'),course:scope.get('course'),student_id:data.get('student_id'),target:data.get('target'),sessions,note:data.get('note'),action:data.get('action')})});
+   const payload=await response.json();
+   if(!response.ok)throw Error(payload.error||'Could not save transfer.');
+   await renderDatabase();
+   const latest=[...$('records').querySelectorAll('[data-transfer-form]')].find(f=>f.dataset.scope===form.dataset.scope);
+   if(latest){
+     let container=latest.parentElement;
+     while(container&&container!==$('records')){if(container.tagName==='DETAILS')container.open=true;container=container.parentElement}
+     latest.querySelector('[data-transfer-status]').textContent='Transfer saved.';
+   }
+ }catch(error){status.textContent=error.message}
+ finally{button.disabled=false}
 }
 async function renderDatabase(){
  $('records').textContent='Loading attendance records…';
@@ -425,6 +461,7 @@ function updateCustomSemester(){
  input.required=isOther;
 }
 function setupMasterUpload(){
+ $('records').addEventListener('submit',event=>{const form=event.target.closest('[data-transfer-form]');if(form){event.preventDefault();submitTransfer(form)}});
  $('masterBrowse').onclick=()=>{replacementTarget=null;$('masterFile').click()};
  $('masterFile').onchange=()=>{
    const target=replacementTarget;

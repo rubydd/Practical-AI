@@ -7,7 +7,7 @@ def with_policy_draft(task):
     attendance = AttendanceInput(
         course_code=task["course"],
         session_number=task["session"],
-        section=task["section"],
+        section=task.get("attendance_section", task["section"]),
         attendance_date=task["date"],
         current_attendance_status="Absent",
         cumulative_absences=task["count"],

@@ -13,6 +13,7 @@ from openpyxl import load_workbook
 
 from .attendance import SECTIONS, apply_attendance, class_col_letters, course_attendance, section_sheets
 from .email_tasks import absence_tasks
+from . import transfers
 from .parser import COURSE, SEMESTER, read_card_reader, norm_id
 
 REGISTER = "_Attendance Imports"
@@ -76,7 +77,7 @@ class AttendanceStore:
 
     def _archive_candidates(self, row):
         section, session = row["section"], row["session"]
-        if section not in SECTIONS or session not in range(1, len(class_col_letters()) + 1):
+        if section not in SECTIONS or session not in range(1, 9):
             raise ValueError("Invalid section or session in the import register.")
         day = date.fromisoformat(row["date"]).isoformat()
         folder = self.course_dir / "sessions" / f"Session_{session:02d}" / section / day
@@ -128,7 +129,7 @@ class AttendanceStore:
         elif not self.master.exists():
             atomic_write(self.master, lambda path: path.write_bytes(self.template.read_bytes()))
 
-        for session in range(1, len(class_col_letters()) + 1):
+        for session in range(1, 9):
             for section in SECTIONS:
                 (self.session_path(session) / section).mkdir(parents=True, exist_ok=True)
         if self.legacy_originals.is_dir():
@@ -166,7 +167,10 @@ class AttendanceStore:
             try:
                 files = records(book)
                 students = course_attendance(book, self.course)
+                transfer_details = transfers.details(book)
+                transfer_approvals = transfers.approvals(book)
                 registered_sections = section_sheets(book, self.course)
+                session_count = max((len(class_col_letters(sheet)) for sheet in registered_sections.values()), default=7)
             finally:
                 book.close()
         for row in files:
@@ -175,7 +179,7 @@ class AttendanceStore:
             row.update(semester=self.semester, event_id=attendance.event_id if attendance else None,
                        original_available=original is not None)
         sessions = []
-        for session in range(1, len(class_col_letters()) + 1):
+        for session in range(1, session_count + 1):
             by_section = {row["section"]: row for row in files if row["session"] == session}
             sections = []
             for section in SECTIONS:
@@ -188,7 +192,8 @@ class AttendanceStore:
                                  "unrecorded_students": len(roster) - recorded})
             sessions.append({"number": session, "recorded_sections": len(by_section),
                              "sections": sections})
-        course = {"code": self.course, "sessions": sessions, "students": students}
+        course = {"code": self.course, "sessions": sessions, "students": students,
+                  "transfers": transfer_details, "transfer_history": transfer_approvals}
         return {"files": files, "students": students, "semesters": [{"name": self.semester, "courses": [course]}]}
 
     def email_tasks(self):
@@ -197,6 +202,21 @@ class AttendanceStore:
             book = load_workbook(self.master, read_only=True, data_only=True)
             try:
                 return absence_tasks(book, records(book), self.semester, self.course)
+            finally:
+                book.close()
+
+    def _read_original(self, event):
+        path = self.original_path(event)
+        return read_card_reader(path.read_bytes(), archived_date=event["date"]) if path else None
+
+    def record_transfer(self, student_id, target, sessions, note, action):
+        with self.lock:
+            self._ensure_master()
+            book = load_workbook(self.master)
+            try:
+                transfers.record_approval(book, self.course, student_id, target, sessions, note, action)
+                transfers.reconcile(book, self.course, records(book), self._read_original)
+                atomic_write(self.master, book.save)
             finally:
                 book.close()
 
@@ -211,11 +231,20 @@ class AttendanceStore:
             try:
                 prior = records(book)
                 import_warnings = list(attendance.warnings)
+                course_roster = transfers.roster_index(book, self.course)
+                native = {sid for sid, matches in course_roster.items()
+                          if any(m[0] == attendance.section for m in matches)}
+                foreign = {student.id for student in attendance.students if student.id not in native}
+                unknown = {sid for sid in foreign if len(course_roster.get(sid, [])) != 1}
+                if unknown:
+                    raise ValueError(f"{len(unknown)} Student ID(s) are missing from the {attendance.section} master roster or do not have a unique registered section. Update the approved roster first.")
+                if foreign:
+                    import_warnings.append(f"{len(foreign)} cross-section student(s) recorded separately. Check Transfer Attendance for approval and review status.")
                 roster = section_sheets(book, self.course).get(attendance.section)
                 if roster is not None:
                     registered = sum(bool(norm_id(row[1])) for row in
                                      roster.iter_rows(min_row=9, max_col=2, values_only=True))
-                    included = len(attendance.students)
+                    included = sum(student.id in native for student in attendance.students)
                     if included < registered:
                         import_warnings.append(f"Partial roster export: {included} of {registered} registered students included. Missing rows were not treated as absences. Check master coverage.")
                 def result(item):
@@ -232,7 +261,7 @@ class AttendanceStore:
                             self._save_original(slot, content)
                         return result(slot), True, False
                     if replace_id != slot["id"]:
-                        raise ReplacementRequired(slot, absence_tasks(book, [slot], self.semester, self.course))
+                        raise ReplacementRequired(slot, [t for t in absence_tasks(book, prior, self.semester, self.course) if t["session"] == slot["session"]])
                     archive = self.original_path(slot)
                     if not archive:
                         raise ValueError("The previous original file is missing. Restore it before replacing this session.")
@@ -247,7 +276,11 @@ class AttendanceStore:
                     if archive and read_card_reader(archive.read_bytes(), archived_date=row["date"]).event_id == attendance.event_id:
                         import_warnings.append(f"Source Event ID {attendance.event_id} is also used by {row['course']} Session {row['session']} ({row['section']}) in {row['name']}. Imported independently as Session {attendance.session} ({attendance.section}); verify the source metadata if needed.")
 
-                apply_attendance(book, attendance, previous)
+                # Transfer-managed home marks are derived separately from raw exports.
+                managed = {r["student_id"] for r in transfers.details(book)
+                           if r["session"] == attendance.session and r["home"] == attendance.section}
+                previous_foreign = {s.id for s in previous.students if s.id not in native} if previous else set()
+                apply_attendance(book, attendance, previous, exclude_ids=foreign | previous_foreign | managed)
                 total = len(attendance.students)
                 present = sum(student.present for student in attendance.students)
                 item = dict(zip(FIELDS, (
@@ -266,6 +299,8 @@ class AttendanceStore:
                 register.cell(index, 2).data_type = "s"
                 # Publish the original first. It appears in the app only after the workbook commit.
                 self._save_original(item, content)
+                if foreign or previous_foreign or transfers.details(book) or transfers.active_approvals(book):
+                    transfers.reconcile(book, self.course, records(book), self._read_original)
                 atomic_write(self.master, book.save)
                 return result(item), False, slot is not None
             finally:

@@ -375,6 +375,22 @@ def create_app(data_dir=None, *, continuous_learning=None):
             store.archive_course()
         return jsonify(course=store.course, semester=store.semester)
 
+    @app.post("/api/transfers")
+    def record_transfer():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify(error="Choose a transfer case."), 400
+        semester, course = payload.get("semester"), payload.get("course")
+        if not isinstance(semester, str) or not isinstance(course, str) or not re.fullmatch(r"[A-Z]{2,6}\d{4}[A-Z]?", course):
+            return jsonify(error="Choose a registered semester and course."), 400
+        try:
+            store = store_for(normalize_semester(semester), course)
+            store.record_transfer(payload.get("student_id"), payload.get("target"), payload.get("sessions"),
+                                  payload.get("note"), payload.get("action", "approve"))
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
+        return jsonify(saved=True), 201
+
     @app.post("/api/upload")
     def upload():
         try:
@@ -464,26 +480,31 @@ def create_app(data_dir=None, *, continuous_learning=None):
     @app.get("/api/download/session/<int:session>")
     def attendance_csv(session=None):
         store = requested_store()
-        if session is not None and session not in range(1, 8):
+        if session is not None and session not in range(1, 9):
             abort(404)
         with store.lock:
             return export_attendance_csv(store, session)
 
     def export_attendance_csv(store, session):
         snapshot = store.snapshot()
-        sessions = [session] if session else list(range(1, 8))
+        course = snapshot["semesters"][0]["courses"][0]
+        available = [s["number"] for s in course["sessions"]]
+        if session is not None and session not in available:
+            abort(404)
+        sessions = [session] if session else available
+        transfer_map = {(r["student_id"], r["session"]): r["status"] for r in course.get("transfers", [])}
         output = StringIO()
         writer = csv.writer(output)
         writer.writerow(["Student ID", "Student Name", *(f"Session {n}" for n in sessions), "Total Absences"])
         for student in snapshot["students"]:
-            if session and session not in student["marks"]:
+            if session and session not in student["marks"] and (student["id"], session) not in transfer_map:
                 continue
             name = str(student["name"])
             sid = str(student["id"])
             # Keep uploaded text from becoming executable spreadsheet formulas.
             text_fields = ["'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
                            for value in (sid, name)]
-            writer.writerow([*text_fields, *(student["marks"].get(n, "Not Recorded") for n in sessions),
+            writer.writerow([*text_fields, *(transfer_map.get((sid, n), student["marks"].get(n, "Not Recorded")) for n in sessions),
                              student["absences"]])
         data = output.getvalue().encode("utf-8-sig")
         if session:

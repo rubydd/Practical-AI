@@ -12,6 +12,7 @@ from app import create_app
 from services.parser import SEMESTER
 from tests.policy_fixtures import install_policy_fixtures
 from tests.test_daily_operator import master, reader
+from tests.test_transfers import two_sections, card
 
 
 def main():
@@ -85,6 +86,38 @@ def main():
             page.locator("[data-review-form] textarea[name=note]").fill("Synthetic follow-up.")
             page.get_by_role("button", name="Reopen Case", exact=True).click()
             expect(page.locator("#reviewCount")).to_have_text("1")
+            # Register another course with two sections, approve two sessions
+            # in the browser, and import the visitor in the target section.
+            page.get_by_role("link", name="Database", exact=True).click()
+            transfer_master = root / "ISOM5460.xlsx"
+            transfer_master.write_bytes(two_sections("ISOM5460"))
+            page.locator("#masterFile").set_input_files(transfer_master)
+            expect(page.locator("#semesterForm")).to_be_visible()
+            page.locator("#masterSemester").select_option("other")
+            page.locator("#masterOtherSemester").fill(SEMESTER)
+            page.get_by_role("button", name="Add Course", exact=True).click()
+            expect(page.locator("#masterStatus")).to_contain_text("Added ISOM5460")
+            page.locator("#records > details > summary").click()
+            page.locator("#records summary").filter(has_text="ISOM5460").click()
+            panel=page.locator("[data-transfer-panel]").filter(has=page.locator("[data-transfer-form]"))
+            expect(panel).to_have_count(1)
+            panel.locator("summary").first.click()
+            form=panel.locator("[data-transfer-form]")
+            form.locator("select[name=student_id]").select_option("100")
+            form.locator("select[name=target]").select_option("L2")
+            form.locator("input[name=sessions][value='1']").check()
+            form.locator("input[name=sessions][value='2']").check()
+            form.locator("textarea[name=note]").fill("Synthetic approved email.")
+            form.get_by_role("button",name="Save Transfer").click()
+            expect(page.locator("[data-transfer-status]")).to_have_text("Transfer saved.")
+            expect(page.locator("[data-transfer-panel]").filter(has_text="Waiting for Target Export")).to_be_visible()
+            page.get_by_role("link",name="Home",exact=True).click()
+            target_file=root/"transfer-target.xlsx"
+            target_file.write_bytes(card("L2",1,[("100",True),("200",True)],course="ISOM5460"))
+            page.locator("#file").set_input_files(target_file)
+            expect(page.locator("#result")).to_contain_text("1 successful",timeout=30000)
+            page.get_by_role("link",name="Database",exact=True).click()
+            expect(page.locator("#records")).to_contain_text("Attended via Transfer")
             assert not errors, errors
             browser.close()
         print("Chromium operator UAT passed: first setup, uploads, navigation, duplicate, draft, resolve/reopen.")
